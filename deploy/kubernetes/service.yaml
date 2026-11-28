@@ -1,0 +1,16 @@
+# App traffic only. The cluster port (7946) and the admin port (9090) are never exposed
+# through a Service.
+apiVersion: v1
+kind: Service
+metadata:
+  name: orders
+  labels:
+    app: orders
+spec:
+  type: ClusterIP
+  selector:
+    app: orders
+  ports:
+    - name: http
+      port: 8000
+      targetPort: http

@@ -1,0 +1,126 @@
+{
+  "quick": false,
+  "python": "3.12.13",
+  "platform": "Windows-11-10.0.26200-SP0",
+  "processor": "AMD64 Family 25 Model 80 Stepping 0, AuthenticAMD",
+  "results": [
+    {
+      "benchmark": "schedule_throughput",
+      "case": "MEMORY (1 node, embedded)",
+      "jobs": 20000,
+      "concurrency": 64,
+      "errors": 0,
+      "jobs_per_s": 55880,
+      "p50_ms": 0.016,
+      "p99_ms": 0.03,
+      "max_ms": 11.217
+    },
+    {
+      "benchmark": "schedule_throughput",
+      "case": "REPLICATED (3 processes)",
+      "jobs": 20000,
+      "concurrency": 64,
+      "errors": 0,
+      "jobs_per_s": 3713,
+      "p50_ms": 16.266,
+      "p99_ms": 45.962,
+      "max_ms": 80.81
+    },
+    {
+      "benchmark": "memory_per_job",
+      "case": "MEMORY single node, payload +0B",
+      "jobs": 50000,
+      "bytes_per_job": 906
+    },
+    {
+      "benchmark": "memory_per_job",
+      "case": "MEMORY single node, payload +256B",
+      "jobs": 50000,
+      "bytes_per_job": 1200
+    },
+    {
+      "benchmark": "memory_per_job",
+      "case": "2-member sim cluster, payload +0B",
+      "jobs": 20000,
+      "owner_only_bytes_per_job": 772,
+      "owner_plus_backup_bytes_per_job": 2671,
+      "backup_copy_bytes_per_job": 1899,
+      "owner_held": 20000,
+      "backup_held": 20000
+    },
+    {
+      "benchmark": "memory_per_job",
+      "case": "2-member sim cluster, payload +256B",
+      "jobs": 20000,
+      "owner_only_bytes_per_job": 1069,
+      "owner_plus_backup_bytes_per_job": 2960,
+      "backup_copy_bytes_per_job": 1891,
+      "owner_held": 20000,
+      "backup_held": 20000
+    },
+    {
+      "benchmark": "lateness",
+      "case": "K=10000 C=100 work=0ms",
+      "jobs": 10000,
+      "max_concurrency": 100,
+      "work_ms": 0,
+      "p50_ms": 411.5,
+      "p99_ms": 787.9,
+      "max_ms": 793.7,
+      "jobs_per_s": 12599
+    },
+    {
+      "benchmark": "lateness",
+      "case": "K=10000 C=1000 work=0ms",
+      "jobs": 10000,
+      "max_concurrency": 1000,
+      "work_ms": 0,
+      "p50_ms": 469.3,
+      "p99_ms": 984.7,
+      "max_ms": 986.7,
+      "jobs_per_s": 10135
+    },
+    {
+      "benchmark": "lateness",
+      "case": "K=10000 C=100 work=10ms",
+      "jobs": 10000,
+      "max_concurrency": 100,
+      "work_ms": 10,
+      "p50_ms": 1559.7,
+      "p99_ms": 2981.6,
+      "max_ms": 3013.8,
+      "jobs_per_s": 3295
+    },
+    {
+      "benchmark": "lateness",
+      "case": "K=10000 C=1000 work=10ms",
+      "jobs": 10000,
+      "max_concurrency": 1000,
+      "work_ms": 10,
+      "p50_ms": 520.7,
+      "p99_ms": 939.8,
+      "max_ms": 940.8,
+      "jobs_per_s": 10568
+    },
+    {
+      "benchmark": "failover",
+      "case": "no kill (control)",
+      "trials": 3,
+      "lateness_p50_s": 0.023,
+      "lateness_max_s": 0.03
+    },
+    {
+      "benchmark": "failover",
+      "case": "kill owner 0.3s before due",
+      "trials": 10,
+      "dead_after_s": 2.0,
+      "takeover_delay_s": 1.0,
+      "lateness_min_s": 1.519,
+      "lateness_p50_s": 1.753,
+      "lateness_max_s": 1.886,
+      "kill_to_run_p50_s": 2.039,
+      "kill_to_run_max_s": 2.179,
+      "ran_on": "b,c"
+    }
+  ]
+}

@@ -1,0 +1,51 @@
+# Records every job run. One replica, never deleted by the tests, so its record survives the
+# pods the tests kill. Labelled differently from the app so deferd never sees it as a peer.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: deferd-e2e-sink
+  labels:
+    app: deferd-e2e-sink
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: deferd-e2e-sink
+  template:
+    metadata:
+      labels:
+        app: deferd-e2e-sink
+    spec:
+      # On the control-plane node, which the node-failure tests never kill, so the record of
+      # every run survives a dead worker node.
+      nodeSelector:
+        node-role.kubernetes.io/control-plane: ""
+      tolerations:
+        - key: node-role.kubernetes.io/control-plane
+          operator: Exists
+          effect: NoSchedule
+      containers:
+        - name: sink
+          image: deferd-e2e:dev
+          imagePullPolicy: IfNotPresent
+          # One worker: the record is kept in this process's memory.
+          command: ["uvicorn", "e2eapp.sink:app", "--host", "0.0.0.0", "--port", "8080",
+                    "--no-access-log", "--log-level", "warning", "--backlog", "4096"]
+          ports:
+            - containerPort: 8080
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: 8080
+            periodSeconds: 2
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: deferd-e2e-sink
+spec:
+  selector:
+    app: deferd-e2e-sink
+  ports:
+    - port: 8080
+      targetPort: 8080

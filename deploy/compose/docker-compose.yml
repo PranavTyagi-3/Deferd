@@ -1,0 +1,42 @@
+# Three deferd nodes on one Docker network, using static discovery.
+# Run from this directory:  docker compose up --build
+x-deferd-env: &deferd-env
+  DEFERD_DISCOVERY: static
+  DEFERD_SECRET: ${DEFERD_SECRET:-dev-only-change-me}
+  # Identical on every node.
+  DEFERD_PEERS: node-a=node-a:7946,node-b=node-b:7946,node-c=node-c:7946
+
+x-app-build: &app-build
+  context: ../..
+  dockerfile: deploy/compose/Dockerfile
+
+services:
+  node-a:
+    build: *app-build
+    command: ["uvicorn", "examples.fastapi_embedded.app:app", "--host", "0.0.0.0", "--port", "8000"]
+    environment:
+      <<: *deferd-env
+      DEFERD_SELF_ID: node-a
+    ports:
+      - "8001:8000" # app
+      - "9091:9090" # admin: /readyz, /metrics
+
+  node-b:
+    build: *app-build
+    command: ["uvicorn", "examples.fastapi_embedded.app:app", "--host", "0.0.0.0", "--port", "8000"]
+    environment:
+      <<: *deferd-env
+      DEFERD_SELF_ID: node-b
+    ports:
+      - "8002:8000"
+      - "9092:9090"
+
+  node-c:
+    build: *app-build
+    command: ["uvicorn", "examples.fastapi_embedded.app:app", "--host", "0.0.0.0", "--port", "8000"]
+    environment:
+      <<: *deferd-env
+      DEFERD_SELF_ID: node-c
+    ports:
+      - "8003:8000"
+      - "9093:9090"

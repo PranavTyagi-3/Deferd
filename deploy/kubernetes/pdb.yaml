@@ -1,0 +1,12 @@
+# Voluntary disruptions (node drains, upgrades) take down one pod at a time.
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: orders
+  labels:
+    app: orders
+spec:
+  maxUnavailable: 1
+  selector:
+    matchLabels:
+      app: orders

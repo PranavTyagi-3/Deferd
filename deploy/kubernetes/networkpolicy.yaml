@@ -1,0 +1,31 @@
+# Cluster traffic (port 7946) is allowed only between the app's own pods.
+# Once a pod is selected by an Ingress policy, all other inbound traffic is denied, so the
+# app and admin ports get explicit rules too. Those two are open to any source. Narrow them
+# to your ingress controller and monitoring namespaces if you want.
+# Egress is not restricted here.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: orders-deferd-cluster
+  labels:
+    app: orders
+spec:
+  podSelector:
+    matchLabels:
+      app: orders
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app: orders
+      ports:
+        - protocol: TCP
+          port: 7946
+    - ports:
+        - protocol: TCP
+          port: 8000 # app traffic
+    - ports:
+        - protocol: TCP
+          port: 9090 # /healthz, /readyz, /metrics

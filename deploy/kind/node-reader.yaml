@@ -1,0 +1,23 @@
+# The optional permission from deploy/kubernetes/rbac.yaml, enabled for the e2e cluster so zone
+# lookup and node-not-ready signals are exercised.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: deferd-e2e-node-reader
+rules:
+  - apiGroups: [""]
+    resources: ["nodes"]
+    verbs: ["get"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: deferd-e2e-node-reader
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: deferd-e2e-node-reader
+subjects:
+  - kind: ServiceAccount
+    name: orders-deferd
+    namespace: deferd-e2e

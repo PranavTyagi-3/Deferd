@@ -1,0 +1,116 @@
+[project]
+name = "deferd"
+version = "0.0.1"
+description = "Delayed jobs for Python services on Kubernetes. No broker, no polling, no new infrastructure."
+readme = "README.md"
+requires-python = ">=3.12"
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [{ name = "Pranav Tyagi", email = "pranavww@gmail.com" }]
+dependencies = [
+    "msgpack>=1.0",  # the cluster wire format
+]
+
+[project.optional-dependencies]
+mysql      = ["aiomysql>=0.2", "cryptography>=42"]
+mongo      = ["pymongo>=4.13"]           # native async API (AsyncMongoClient)
+elasticsearch = ["elasticsearch[async]>=8.13,<9"]
+redis      = ["redis>=5.0"]              # redis.asyncio
+kubernetes = ["lightkube>=0.15"]
+otel       = ["opentelemetry-api>=1.25"]
+all        = ["deferd[mysql,mongo,redis,elasticsearch,kubernetes]"]
+
+[project.scripts]
+deferd = "deferd.cli:main"
+
+# Keys are URL schemes: Scheduler(store="mongodb://...") looks up "mongodb".
+[project.entry-points."deferd.stores"]
+memory  = "deferd.stores.memory:MemoryStore"
+mysql   = "deferd.stores.mysql.store:MySQLStore"
+mongodb = "deferd.stores.mongo.store:MongoStore"
+redis   = "deferd.stores.redis.store:RedisStore"
+elasticsearch = "deferd.stores.elasticsearch.store:ElasticsearchStore"
+
+[project.entry-points."deferd.discovery"]
+static     = "deferd.cluster.discovery.static:StaticDiscovery"
+kubernetes = "deferd.cluster.discovery.kubernetes:KubernetesDiscovery"
+
+[project.entry-points.pytest11]
+deferd = "deferd.testing.pytest_plugin"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[dependency-groups]
+dev = [
+    "pytest>=8",
+    "pytest-asyncio>=0.24",
+    "ruff>=0.6",
+    "pyright>=1.1.380",
+    "import-linter>=2.1",
+    "testcontainers>=4.8",
+    "pytest-timeout>=2.3",
+]
+
+# ---------------------------------------------------------------- tests
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+asyncio_mode = "auto"
+addopts = "--import-mode=importlib"
+timeout = 60
+
+# ---------------------------------------------------------------- lint
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+
+[tool.ruff.format]
+exclude = ["*.md"]  # don't rewrite code samples in Markdown files
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "ASYNC", "TID", "RUF"]
+ignore = ["ASYNC109"]  # Transport.request(timeout=...) is the documented API
+
+# All time access goes through the injected Clock.
+[tool.ruff.lint.flake8-tidy-imports.banned-api]
+"time.time".msg = "Use the injected Clock (deferd.clock)."
+"time.monotonic".msg = "Use the injected Clock (deferd.clock)."
+"datetime.datetime.now".msg = "Use the injected Clock (deferd.clock)."
+"datetime.datetime.utcnow".msg = "Use the injected Clock (deferd.clock)."
+"asyncio.sleep".msg = "Use Clock.sleep_until (deferd.clock)."
+
+[tool.ruff.lint.per-file-ignores]
+"src/deferd/clock.py" = ["TID251"]
+"src/deferd/testing/fake_clock.py" = ["TID251"]  # settle() yields to the loop
+"deploy/kind/**" = ["TID251"]  # the e2e app and load generator work in real time
+"tests/k8s/**" = ["TID251"]
+
+[tool.pyright]
+include = ["src", "tests"]
+pythonVersion = "3.12"
+typeCheckingMode = "basic"
+
+# ---------------------------------------------------------------- architecture
+# Higher layers may import lower ones, never the other way round. Modules in one layer
+# separated by "|" don't import each other.
+
+[tool.importlinter]
+root_package = "deferd"
+
+[[tool.importlinter.contracts]]
+name = "layers"
+type = "layers"
+layers = [
+    "deferd.cli",
+    "deferd.scheduler",
+    "deferd.node",
+    "deferd.admin | deferd.local | deferd.replication | deferd.persistence",
+    "deferd.engine | deferd.cluster | deferd.stores",
+    "deferd.config",
+    "deferd.jobs",
+    "deferd.metrics | deferd.log | deferd.clock",
+    "deferd.errors",
+]

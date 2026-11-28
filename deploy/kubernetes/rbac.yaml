@@ -1,0 +1,55 @@
+# RBAC for deferd's Kubernetes discovery.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: orders-deferd
+  labels:
+    app: orders
+---
+# Required. deferd lists and watches pods with the app label to find its peers.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: orders-deferd-pods
+rules:
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["get", "list", "watch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: orders-deferd-pods
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: orders-deferd-pods
+subjects:
+  - kind: ServiceAccount
+    name: orders-deferd
+---
+# OPTIONAL: zone awareness. Lets deferd read topology.kubernetes.io/zone from each node.
+# Without it, placement is node-aware but not zone-aware. This is cluster-scoped, so skip it
+# unless you can grant it. Uncomment all three documents together.
+#
+# apiVersion: rbac.authorization.k8s.io/v1
+# kind: ClusterRole
+# metadata:
+#   name: orders-deferd-nodes
+# rules:
+#   - apiGroups: [""]
+#     resources: ["nodes"]
+#     verbs: ["get"]
+# ---
+# apiVersion: rbac.authorization.k8s.io/v1
+# kind: ClusterRoleBinding
+# metadata:
+#   name: orders-deferd-nodes
+# roleRef:
+#   apiGroup: rbac.authorization.k8s.io
+#   kind: ClusterRole
+#   name: orders-deferd-nodes
+# subjects:
+#   - kind: ServiceAccount
+#     name: orders-deferd
+#     namespace: orders # change to the namespace you deploy into

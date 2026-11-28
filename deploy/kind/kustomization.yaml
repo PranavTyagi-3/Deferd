@@ -1,0 +1,118 @@
+# E2E overlay on deploy/kubernetes: app label `app: deferd-e2e`, the e2e image, dedicated mode
+# like production with several web workers: container 1 runs `deferd run e2eapp.jobs:scheduler`,
+# container 2 (`web`) runs uvicorn with 2 workers that schedule through the shared local socket.
+# Resource limits as a real deployment would set them. Short timings, 3 replicas. Apply with:
+#   kubectl apply -k deploy/kind
+# The namespace (deferd-e2e) must exist first; tests/k8s/conftest.py creates it.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+namespace: deferd-e2e
+
+resources:
+  - ../kubernetes
+  - sink.yaml
+  - redis.yaml
+  - node-reader.yaml
+
+secretGenerator:
+  - name: deferd-secret
+    literals:
+      - DEFERD_SECRET=e2e-only-not-a-real-secret-0123456789abcdef
+    options:
+      disableNameSuffixHash: true
+
+patches:
+  # Deployment: rename, relabel, run the dedicated scheduler process, shorten the timings.
+  - target: {kind: Deployment, name: orders}
+    patch: |-
+      - {op: replace, path: /metadata/name, value: deferd-e2e}
+      - {op: replace, path: /metadata/labels/app, value: deferd-e2e}
+      - {op: replace, path: /spec/replicas, value: 3}
+      - {op: replace, path: /spec/selector/matchLabels/app, value: deferd-e2e}
+      - {op: replace, path: /spec/template/metadata/labels/app, value: deferd-e2e}
+      - op: replace
+        path: /spec/template/spec/affinity/podAntiAffinity/preferredDuringSchedulingIgnoredDuringExecution/0/podAffinityTerm/labelSelector/matchLabels/app
+        value: deferd-e2e
+      - op: replace
+        path: /spec/template/spec/topologySpreadConstraints/0/labelSelector/matchLabels/app
+        value: deferd-e2e
+      - {op: replace, path: /spec/template/spec/containers/0/name, value: deferd-e2e}
+      - {op: replace, path: /spec/template/spec/containers/0/image, value: "deferd-e2e:dev"}
+      - {op: add, path: /spec/template/spec/containers/0/imagePullPolicy, value: IfNotPresent}
+      - op: replace
+        path: /spec/template/spec/containers/0/command
+        value: ["deferd", "run", "e2eapp.jobs:scheduler"]
+      - op: add
+        path: /spec/template/spec/containers/0/env/-
+        value: {name: DEFERD_E2E_SINK_URL, value: "http://deferd-e2e-sink:8080"}
+      - op: add
+        path: /spec/template/spec/containers/0/env/-
+        value: {name: DEFERD_STORE, value: "redis://deferd-e2e-redis:6379/0"}
+      - op: add
+        path: /spec/template/spec/containers/0/env/-
+        value: {name: DEFERD_HEARTBEAT_INTERVAL, value: "1"}
+      - op: add
+        path: /spec/template/spec/containers/0/env/-
+        value: {name: DEFERD_TAKEOVER_DELAY, value: "3"}
+      - op: add
+        path: /spec/template/spec/containers/0/env/-
+        value: {name: DEFERD_SOCKET, value: "unix:/var/run/deferd/deferd.sock"}
+      - op: add
+        path: /spec/template/spec/containers/0/env/-
+        value: {name: DEFERD_SHUTDOWN_GRACE, value: "45"}
+      # kubectl logs/exec default to the scheduler container.
+      - op: add
+        path: /spec/template/metadata/annotations
+        value: {kubectl.kubernetes.io/default-container: deferd-e2e}
+      # The app port belongs to the web container now.
+      - {op: remove, path: /spec/template/spec/containers/0/ports/0}
+      - op: add
+        path: /spec/template/spec/containers/0/volumeMounts
+        value: [{name: deferd-socket, mountPath: /var/run/deferd}]
+      - op: replace
+        path: /spec/template/spec/containers/0/resources
+        value: {requests: {cpu: 250m, memory: 256Mi}, limits: {cpu: "1", memory: 768Mi}}
+      # py-spy (in the e2e image) may attach to the scheduler to profile it under load.
+      - op: add
+        path: /spec/template/spec/containers/0/securityContext/capabilities
+        value: {add: [SYS_PTRACE]}
+      - op: add
+        path: /spec/template/spec/volumes
+        value: [{name: deferd-socket, emptyDir: {}}]
+      - op: add
+        path: /spec/template/spec/containers/-
+        value:
+          name: web
+          image: "deferd-e2e:dev"
+          imagePullPolicy: IfNotPresent
+          command: ["uvicorn", "e2eapp.web:app", "--host", "0.0.0.0", "--port", "8000",
+                    "--workers", "2", "--no-access-log", "--log-level", "warning"]
+          ports: [{name: http, containerPort: 8000}]
+          env: [{name: DEFERD_SOCKET, value: "unix:/var/run/deferd/deferd.sock"}]
+          volumeMounts: [{name: deferd-socket, mountPath: /var/run/deferd}]
+          readinessProbe: {httpGet: {path: /healthz, port: http}, periodSeconds: 5}
+          lifecycle: {preStop: {exec: {command: ["sleep", "5"]}}}
+          resources: {requests: {cpu: 100m, memory: 128Mi}, limits: {cpu: "1", memory: 256Mi}}
+      # Replace pods from a dead or unreachable node after 15 s instead of the default 5 min,
+      # so the node-failure tests see Kubernetes reschedule them within the test.
+      - op: add
+        path: /spec/template/spec/tolerations
+        value:
+          - {key: node.kubernetes.io/unreachable, operator: Exists, effect: NoExecute, tolerationSeconds: 15}
+          - {key: node.kubernetes.io/not-ready, operator: Exists, effect: NoExecute, tolerationSeconds: 15}
+  - target: {kind: Service, name: orders}
+    patch: |-
+      - {op: replace, path: /metadata/name, value: deferd-e2e}
+      - {op: replace, path: /metadata/labels/app, value: deferd-e2e}
+      - {op: replace, path: /spec/selector/app, value: deferd-e2e}
+  - target: {kind: PodDisruptionBudget, name: orders}
+    patch: |-
+      - {op: replace, path: /metadata/name, value: deferd-e2e}
+      - {op: replace, path: /metadata/labels/app, value: deferd-e2e}
+      - {op: replace, path: /spec/selector/matchLabels/app, value: deferd-e2e}
+  - target: {kind: NetworkPolicy, name: orders-deferd-cluster}
+    patch: |-
+      - {op: replace, path: /metadata/labels/app, value: deferd-e2e}
+      - {op: replace, path: /spec/podSelector/matchLabels/app, value: deferd-e2e}
+      - {op: replace, path: /spec/ingress/0/from/0/podSelector/matchLabels/app, value: deferd-e2e}

@@ -1,0 +1,104 @@
+# Embedded mode: one uvicorn worker per pod, and the scheduler joins the cluster in-process.
+# See README.md for the rules this file follows and for the dedicated-process variant.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: orders
+  labels:
+    app: orders
+spec:
+  replicas: 3
+  selector:
+    matchLabels:
+      app: orders
+  strategy:
+    type: RollingUpdate # never Recreate: it stops every pod at once
+    rollingUpdate:
+      maxUnavailable: 0
+      maxSurge: 1
+  template:
+    metadata:
+      labels:
+        app: orders # deferd finds its peers by this label, so it must be on every pod
+    spec:
+      serviceAccountName: orders-deferd
+      terminationGracePeriodSeconds: 60 # preStop (5 s) + handoff + running jobs
+      affinity:
+        podAntiAffinity:
+          # SOFT on purpose. Hard anti-affinity leaves pods Pending when pods outnumber nodes.
+          preferredDuringSchedulingIgnoredDuringExecution:
+            - weight: 100
+              podAffinityTerm:
+                topologyKey: kubernetes.io/hostname
+                labelSelector:
+                  matchLabels:
+                    app: orders
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: kubernetes.io/hostname
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector:
+            matchLabels:
+              app: orders
+      containers:
+        - name: orders
+          image: registry.example.com/orders:1.0.0 # replace with your image
+          # One worker only: in embedded mode, each pod runs exactly one cluster member.
+          command: ["uvicorn", "orders.main:app", "--host", "0.0.0.0", "--port", "8000"]
+          ports:
+            - name: http
+              containerPort: 8000
+            - name: deferd
+              containerPort: 7946 # cluster traffic; never exposed through a Service
+            - name: admin
+              containerPort: 9090 # /healthz, /readyz, /metrics
+          env:
+            - name: DEFERD_DISCOVERY
+              value: kubernetes
+            - name: DEFERD_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: deferd-secret
+                  key: DEFERD_SECRET
+            # Downward API: deferd reads its own identity from these.
+            - name: DEFERD_POD_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.name
+            - name: DEFERD_POD_NAMESPACE
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.namespace
+            - name: DEFERD_POD_IP
+              valueFrom:
+                fieldRef:
+                  fieldPath: status.podIP
+            - name: DEFERD_NODE_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: spec.nodeName
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: admin
+            periodSeconds: 5
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: admin
+            periodSeconds: 10
+            failureThreshold: 3
+          lifecycle:
+            preStop:
+              exec:
+                # SIGTERM only arrives after this. It gives the Service time to stop routing
+                # to this pod, while /readyz is already failing.
+                command: ["sleep", "5"]
+          resources:
+            requests:
+              cpu: 100m
+              memory: 256Mi
+            limits:
+              memory: 512Mi
+          securityContext:
+            allowPrivilegeEscalation: false
