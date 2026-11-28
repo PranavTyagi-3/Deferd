@@ -68,17 +68,22 @@ class PeerQueue:
         batch = [await self.queue.get()]
         loop = asyncio.get_running_loop()
         deadline = loop.time() + LINGER
-        while len(batch) < MAX_BATCH:
-            if not self.queue.empty():
-                batch.append(self.queue.get_nowait())
-                continue
-            remaining = deadline - loop.time()
-            if remaining <= 0:
-                break
-            try:
-                batch.append(await asyncio.wait_for(self.queue.get(), remaining))
-            except TimeoutError:
-                break
+        try:
+            while len(batch) < MAX_BATCH:
+                if not self.queue.empty():
+                    batch.append(self.queue.get_nowait())
+                    continue
+                remaining = deadline - loop.time()
+                if remaining <= 0:
+                    break
+                try:
+                    batch.append(await asyncio.wait_for(self.queue.get(), remaining))
+                except TimeoutError:
+                    break
+        except asyncio.CancelledError:
+            # the connection closed while we waited for more: keep the frames for the next one
+            self.requeue(batch)
+            raise
         return batch
 
 

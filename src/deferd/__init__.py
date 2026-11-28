@@ -19,7 +19,7 @@ from deferd.errors import (
 from deferd.jobs import Backoff, Durability, JobContext, Persist
 from deferd.scheduler import Scheduler
 
-__version__ = "0.0.1"
+__version__ = "0.0.2"
 
 __all__ = [
     "Backoff",

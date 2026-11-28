@@ -124,6 +124,7 @@ async def test_queue_batches_what_is_waiting() -> None:
 
 async def test_queue_waits_for_room(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(tcp, "QUEUE_SIZE", 1)
+    monkeypatch.setattr(tcp, "LINGER", 0)  # one frame per batch, so "2" comes in the next one
     q = PeerQueue()
     await q.put(b"1")
     blocked = asyncio.ensure_future(q.put(b"2"))
@@ -146,6 +147,25 @@ async def test_queue_lingers_for_a_late_frame(monkeypatch: pytest.MonkeyPatch) -
     task = asyncio.ensure_future(later())
     assert await q.next_batch() == [b"1", b"2"]
     await task
+
+
+async def test_a_writer_cancelled_while_lingering_keeps_its_frames(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # The connection closes while the writer waits for more frames: nothing taken is lost.
+    monkeypatch.setattr(tcp, "LINGER", 0.5)
+    q = PeerQueue()
+    await q.put(b"1")
+    await q.put(b"2")
+    writer = asyncio.ensure_future(q.next_batch())
+    await wait(0.05)  # took both, now lingering
+    writer.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await writer
+    assert len(q) == 2
+    await q.put(b"3")
+    assert await asyncio.wait_for(q.next_batch(), 1.0) == [b"1", b"2"]
+    assert await asyncio.wait_for(q.next_batch(), 1.0) == [b"3"]
 
 
 async def test_requeued_frames_go_out_first_in_order() -> None:
