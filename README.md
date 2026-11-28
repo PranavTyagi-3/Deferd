@@ -1,6 +1,12 @@
 # deferd
 
-Delayed jobs for Python services on Kubernetes. **No broker, no polling, and no new infrastructure.**
+[![CI](https://github.com/PranavTyagi-3/Deferd/actions/workflows/ci.yml/badge.svg?branch=master)](https://github.com/PranavTyagi-3/Deferd/actions/workflows/ci.yml)
+[![PyPI](https://img.shields.io/pypi/v/deferd)](https://pypi.org/project/deferd/)
+[![Python](https://img.shields.io/pypi/pyversions/deferd)](https://pypi.org/project/deferd/)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue)](https://github.com/PranavTyagi-3/Deferd/blob/master/LICENSE)
+
+Delayed jobs for Python services on Kubernetes: a Celery and Redis-free alternative.
+**No broker, no polling, and no new infrastructure.**
 Your pods hold the jobs and back each other up; add a database only if you want jobs to survive
 everything restarting at once.
 
@@ -125,18 +131,18 @@ a single-node Elasticsearch) or UNSAFE (Redis without AOF: refused unless `allow
 ## Running on Kubernetes
 
 Install `deferd[kubernetes]`. Pods find each other through the Kubernetes API, so your Deployment
-needs a few additions. [`deploy/kubernetes/`](deploy/kubernetes/) has complete manifests to copy.
+needs a few additions. [`deploy/kubernetes/`](https://github.com/PranavTyagi-3/Deferd/tree/master/deploy/kubernetes) has complete manifests to copy.
 
 **New objects:**
 
 | Object | Why |
 |---|---|
-| `ServiceAccount`, `Role`, `RoleBinding` ([`rbac.yaml`](deploy/kubernetes/rbac.yaml)) | Lets each pod `get`, `list` and `watch` pods in its namespace to find its peers |
+| `ServiceAccount`, `Role`, `RoleBinding` ([`rbac.yaml`](https://github.com/PranavTyagi-3/Deferd/blob/master/deploy/kubernetes/rbac.yaml)) | Lets each pod `get`, `list` and `watch` pods in its namespace to find its peers |
 | `Secret` with `DEFERD_SECRET` | Pods prove they belong to the app before exchanging jobs. Same value on every pod |
-| `PodDisruptionBudget` with `maxUnavailable: 1` ([`pdb.yaml`](deploy/kubernetes/pdb.yaml)) | Node drains evict one pod at a time, so each hands its jobs off |
-| `NetworkPolicy` ([`networkpolicy.yaml`](deploy/kubernetes/networkpolicy.yaml)) | Only if your namespace denies traffic by default: allow port 7946 between the app's pods |
+| `PodDisruptionBudget` with `maxUnavailable: 1` ([`pdb.yaml`](https://github.com/PranavTyagi-3/Deferd/blob/master/deploy/kubernetes/pdb.yaml)) | Node drains evict one pod at a time, so each hands its jobs off |
+| `NetworkPolicy` ([`networkpolicy.yaml`](https://github.com/PranavTyagi-3/Deferd/blob/master/deploy/kubernetes/networkpolicy.yaml)) | Only if your namespace denies traffic by default: allow port 7946 between the app's pods |
 
-**Changes to your Deployment** ([`deployment.yaml`](deploy/kubernetes/deployment.yaml)):
+**Changes to your Deployment** ([`deployment.yaml`](https://github.com/PranavTyagi-3/Deferd/blob/master/deploy/kubernetes/deployment.yaml)):
 
 ```yaml
 spec:
@@ -175,7 +181,7 @@ spec:
 
 Pods are peers when they share the Deployment's `app` label. Spread them over nodes with *soft* pod
 anti-affinity or `topologySpreadConstraints` (`whenUnsatisfiable: ScheduleAnyway`), so a job and
-its backup don't sit on the same machine. [`deploy/kubernetes/README.md`](deploy/kubernetes/README.md)
+its backup don't sit on the same machine. [`deploy/kubernetes/README.md`](https://github.com/PranavTyagi-3/Deferd/blob/master/deploy/kubernetes/README.md)
 explains each rule and lists the startup errors and their fixes.
 
 ### Process modes
@@ -186,7 +192,7 @@ explains each rule and lists the startup errors and their fixes.
   process per pod is the member, and the workers schedule jobs through `scheduler.client()`
   (`client(sync=True)` for Flask or classic Django) over a Unix socket.
 
-See [`examples/`](examples/): a queue consumer, FastAPI embedded, and FastAPI with gunicorn.
+See [`examples/`](https://github.com/PranavTyagi-3/Deferd/tree/master/examples): a queue consumer, FastAPI embedded, and FastAPI with gunicorn.
 
 ## Running without a store
 
@@ -246,7 +252,7 @@ deployments touch:
 | `DEFERD_LOG_JSON` | `false` | JSON logs |
 
 The full list, with comments, is the `Settings` class in
-[`src/deferd/config.py`](src/deferd/config.py).
+[`src/deferd/config.py`](https://github.com/PranavTyagi-3/Deferd/blob/master/src/deferd/config.py).
 
 ## Monitoring
 
@@ -275,7 +281,7 @@ networks add their round-trip time to `REPLICATED` calls.
 | 10,000 jobs due at the same moment | all started within 1 s (p99 0.8 s) |
 | Owner killed just before a job is due | job ran 1.8 s late with `dead_after=2s`; with the default 15 s, expect about 15 s |
 
-Run them yourself with `uv run python -m benchmarks` (see [`benchmarks/README.md`](benchmarks/README.md)).
+Run them yourself with `uv run python -m benchmarks` (see [`benchmarks/README.md`](https://github.com/PranavTyagi-3/Deferd/blob/master/benchmarks/README.md)).
 
 ## When not to use deferd (yet)
 
@@ -314,4 +320,4 @@ handlers, plus conformance suites for writing a store or discovery plugin.
 
 ## License
 
-[MIT](LICENSE)
+[MIT](https://github.com/PranavTyagi-3/Deferd/blob/master/LICENSE)

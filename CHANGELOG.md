@@ -4,6 +4,21 @@ All notable changes are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/).
 
+## [0.0.3] - 2026-11-29
+
+### Added
+- Project links, keywords and classifiers on PyPI, and a `py.typed` marker.
+- A workflow that publishes to PyPI with Trusted Publishing when a GitHub Release is published.
+
+### Changed
+- README links are absolute, so they work on PyPI.
+
+## [0.0.2] - 2026-11-29
+
+### Fixed
+- A message could be lost when a peer connection closed while the sender was batching messages;
+  it is now sent on the next connection.
+
 ## [0.0.1] - 2026-11-29
 
 ### Added

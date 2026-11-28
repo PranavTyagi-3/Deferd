@@ -1,11 +1,33 @@
 [project]
 name = "deferd"
-version = "0.0.2"
-description = "Delayed jobs for Python services on Kubernetes. No broker, no polling, no new infrastructure."
+version = "0.0.3"
+description = "Delayed jobs for Python on Kubernetes: a Celery and Redis-free alternative, no broker or database needed."
 readme = "README.md"
 requires-python = ">=3.12"
 license = "MIT"
 license-files = ["LICENSE"]
+keywords = [
+    "kubernetes",
+    "delayed-jobs",
+    "delayed-task",
+    "scheduler",
+    "job-queue",
+    "asyncio",
+    "fastapi",
+    "celery-alternative",
+]
+classifiers = [
+    "Development Status :: 2 - Pre-Alpha",
+    "Framework :: AsyncIO",
+    "Intended Audience :: Developers",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3 :: Only",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: System :: Distributed Computing",
+    "Typing :: Typed",
+]
 authors = [{ name = "Pranav Tyagi", email = "pranavww@gmail.com" }]
 dependencies = [
     "msgpack>=1.0",  # the cluster wire format
@@ -19,6 +41,13 @@ redis      = ["redis>=5.0"]              # redis.asyncio
 kubernetes = ["lightkube>=0.15"]
 otel       = ["opentelemetry-api>=1.25"]
 all        = ["deferd[mysql,mongo,redis,elasticsearch,kubernetes]"]
+
+[project.urls]
+Homepage = "https://github.com/PranavTyagi-3/Deferd"
+Repository = "https://github.com/PranavTyagi-3/Deferd"
+Documentation = "https://github.com/PranavTyagi-3/Deferd#readme"
+Changelog = "https://github.com/PranavTyagi-3/Deferd/blob/master/CHANGELOG.md"
+Issues = "https://github.com/PranavTyagi-3/Deferd/issues"
 
 [project.scripts]
 deferd = "deferd.cli:main"
