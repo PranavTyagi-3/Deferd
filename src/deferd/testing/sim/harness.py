@@ -255,6 +255,8 @@ class HandlerOptions:
     - `work`: seconds the handler takes (on the member's clock)
     - `fail`: attempts up to this number raise (then it succeeds)
     - `block`: seconds the handler blocks the member's whole event loop first
+    - `crash`: true: after `work`, the handler kills its own member, like a job that runs its pod
+      out of memory
     """
 
     name: str = "h"
@@ -341,11 +343,13 @@ class SimCluster:
         self.members: dict[str, SimMember] = {}  # current incarnation per member id
         self.history: list[SimMember] = []  # every incarnation ever started
         self.faults: set[str] = set()  # active fault labels, attached to runs
+        self.crashes: set[asyncio.Task[None]] = set()  # kills started by crashing handlers
         self._initial = (
             [f"m{i}" for i in range(members)] if isinstance(members, int) else list(members)
         )
         self._nodes = nodes
         self._created = 0
+        self.revision = "r0"  # the pod template revision new members get; a deploy bumps it
         self._next_id = len(self._initial)
 
     # building
@@ -364,6 +368,9 @@ class SimCluster:
             "watchdog": False,
             "admin_port": 0,
             "shutdown_grace": timedelta(seconds=30),
+            # not the real machine's memory: simulated members must not depend on it
+            "memory_high_water": 1.0,
+            "max_backup_bytes": 1 << 40,
         }
         values.update(self.settings_overrides)
         return Settings(discovery=discovery, **values)
@@ -371,7 +378,7 @@ class SimCluster:
     async def _build(self, member_id: str, node_name: str | None) -> SimMember:
         incarnation = UUID(int=self.rng.getrandbits(128), version=4)
         address = f"{member_id}:7946"
-        peer = Peer(member_id, address, node=node_name)
+        peer = Peer(member_id, address, node=node_name, revision=self.revision)
         clock = MemberClock(self.clock)
         metrics = Metrics()
         node = await Node.build(
@@ -431,6 +438,8 @@ class SimCluster:
                 work = float(payload.get("work", 0))
                 if work > 0:
                     await clock.sleep_until(clock.now() + timedelta(seconds=work))
+                if payload.get("crash"):
+                    await self._crash(member_id)
                 if ctx.attempt <= int(payload.get("fail", 0)):
                     raise RuntimeError(f"planned failure of attempt {ctx.attempt}")
             except asyncio.CancelledError:
@@ -461,6 +470,14 @@ class SimCluster:
             )
 
         return {JobState.SUCCEEDED: final, JobState.DEAD: final, JobState.EXPIRED: final}
+
+    async def _crash(self, member_id: str) -> None:
+        """A handler that kills its member: wait here until the kill cancels us."""
+        self.log(f"{member_id} killed by its own handler")
+        killer = asyncio.get_running_loop().create_task(self.kill(member_id))
+        self.crashes.add(killer)
+        killer.add_done_callback(self.crashes.discard)
+        await asyncio.Event().wait()
 
     async def _block(self, member_id: str, seconds: float) -> None:
         """A handler that blocks the event loop: the whole member freezes for `seconds`."""
@@ -605,6 +622,7 @@ class SimCluster:
         if order is None:
             self.rng.shuffle(old)
         fresh: list[str] = []
+        self.revision = f"r{int(self.revision[1:]) + 1}"
         self.log(f"rolling deploy: replacing {', '.join(old)}")
         for mid in old:
             sm = await self.add()

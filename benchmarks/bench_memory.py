@@ -194,8 +194,8 @@ async def _run(n: int, n_sim: int) -> list[Result]:
                     totals[durability] = (after - before) / n_sim
                     if durability == "replicated":
                         held = (
-                            pair.nodes["a"].engine.pending_count(),
-                            sum(1 for _ in pair.nodes["b"].replication.backups.copies()),
+                            len(pair.nodes["a"].engine.owned()),
+                            len(pair.nodes["b"].replication.backups),
                         )
                 finally:
                     await pair.close()

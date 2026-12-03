@@ -8,8 +8,11 @@ On the wire, each message is wrapped in an envelope (who sent it, which request 
 packed with msgpack and prefixed with a 4-byte length.
 
 A new connection starts with the handshake: both sides send HELLO with a random challenge, then
-prove they know the shared secret by sending an HMAC of the other side's challenge. The secret
-itself never crosses the wire.
+prove they know the shared secret by sending an HMAC over their role (the side that opened the
+connection, or the side that accepted it) and both challenges. The secret itself never crosses
+the wire. Because the role and both challenges are in the HMAC, a proof taken from one
+connection is useless on another, and a pod never signs something the other side could replay
+as its own proof.
 """
 
 import asyncio
@@ -27,8 +30,9 @@ import msgpack  # pyright: ignore[reportMissingTypeStubs]
 
 from deferd.jobs.job import Job, job_from_dict, job_to_dict
 
-PROTOCOL_VERSION = 1
+PROTOCOL_VERSION = 2  # 2: the handshake proof covers the role and both challenges
 MAX_FRAME_BYTES = 16 * 1024 * 1024
+HANDSHAKE_FRAME_BYTES = 64 * 1024  # before authentication, a peer gets no more than this
 
 
 class WireError(ValueError):
@@ -151,12 +155,12 @@ def decode(data: bytes) -> Envelope:
         raise WireError(f"malformed message: {e}") from e
 
 
-async def read_frame(reader: asyncio.StreamReader) -> bytes:
+async def read_frame(reader: asyncio.StreamReader, max_bytes: int = MAX_FRAME_BYTES) -> bytes:
     """Read one frame. Raises asyncio.IncompleteReadError when the stream ends."""
     header = await reader.readexactly(4)
     (length,) = struct.unpack(">I", header)
-    if length > MAX_FRAME_BYTES:
-        raise WireError(f"peer announced a frame of {length} bytes (max {MAX_FRAME_BYTES})")
+    if length > max_bytes:
+        raise WireError(f"peer announced a frame of {length} bytes (max {max_bytes})")
     return await reader.readexactly(length)
 
 
@@ -187,17 +191,22 @@ class ErrorReply(Message):
     detail: str
 
 
-AUTH_CONTEXT = b"deferd-cluster-auth-v1"
+AUTH_CONTEXT = b"deferd-cluster-auth-v2"
+INITIATOR = b"initiator"  # the side that opened the connection
+ACCEPTOR = b"acceptor"
 
 
-def prove(secret: bytes, challenge: bytes) -> bytes:
-    return hmac.new(secret, AUTH_CONTEXT + challenge, hashlib.sha256).digest()
+def prove(secret: bytes, role: bytes, verifier_challenge: bytes, prover_challenge: bytes) -> bytes:
+    """The proof that the side in `role` knows the secret, for this connection only."""
+    data = AUTH_CONTEXT + role + verifier_challenge + prover_challenge
+    return hmac.new(secret, data, hashlib.sha256).digest()
 
 
-async def handshake(send, recv, hello: Hello, secret: bytes | None) -> Hello:
+async def handshake(send, recv, hello: Hello, secret: bytes | None, initiator: bool) -> Hello:
     """Run our side of the handshake and return the peer's HELLO.
 
-    `send(message)` and `recv()` move one message over the new connection.
+    `send(message)` and `recv()` move one message over the new connection. `initiator`: we
+    opened it.
     """
     challenge = secrets.token_bytes(32) if secret is not None else b""
     ours = dataclasses.replace(hello, challenge=challenge)
@@ -220,10 +229,11 @@ async def handshake(send, recv, hello: Hello, secret: bytes | None) -> Hello:
     if theirs.challenge == ours.challenge:
         raise HandshakeError("peer reflected our challenge")
 
-    await send(AuthProof(prove(secret, theirs.challenge)))
+    our_role, their_role = (INITIATOR, ACCEPTOR) if initiator else (ACCEPTOR, INITIATOR)
+    await send(AuthProof(prove(secret, our_role, theirs.challenge, challenge)))
     reply = await recv()
     if not isinstance(reply, AuthProof) or not hmac.compare_digest(
-        prove(secret, challenge), reply.proof
+        prove(secret, their_role, challenge, theirs.challenge), reply.proof
     ):
         raise HandshakeError("authentication failed")
     return theirs

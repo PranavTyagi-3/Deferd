@@ -5,6 +5,7 @@ tests. The executor never changes the job; it only reports what happened.
 """
 
 import asyncio
+import copy
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from enum import StrEnum
@@ -54,7 +55,8 @@ class Executor:
     async def _run(self, job: Job, handler: Handler) -> AttemptResult:
         started_at = self.clock.now()
         ctx = JobContext(job_id=job.id, handler=job.handler, attempt=job.attempt, due_at=job.due_at)
-        task = asyncio.ensure_future(handler.func(job.payload, ctx))
+        # each attempt gets its own copy, so a handler that changes it doesn't affect the retry
+        task = asyncio.ensure_future(handler.func(copy.deepcopy(job.payload), ctx))
         self.running_tasks[task] = (job.id, job.handler)
         self.idle.clear()
         deadline = asyncio.ensure_future(self.clock.sleep_until(started_at + job.timeout))

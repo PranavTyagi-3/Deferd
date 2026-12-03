@@ -33,6 +33,7 @@ from deferd.cluster.member import UNKNOWN_INCARNATION
 from deferd.cluster.membership import MemberState
 from deferd.cluster.network.base import TransportError
 from deferd.jobs.job import Job, JobState, is_final, newer
+from deferd.jobs.payload import encode_payload
 from deferd.replication.messages import StatusQuery, StatusReply, batches, job_bytes
 
 log = logging.getLogger("deferd.replication.backup")
@@ -50,6 +51,7 @@ class Copy:
         self, job: Job, owner: Owner, lease_until=None, store_id=None, rank: int = 0
     ) -> None:
         self.job = job
+        self.size = 0  # bytes counted for this copy in BackupStore.bytes
         self.rank = rank  # 0 takes over first
         self.owner = owner
         self.lease_until: datetime | None = lease_until
@@ -67,13 +69,21 @@ class Copy:
 
 class BackupStore:
     def __init__(
-        self, clock, takeover_delay: timedelta, min_grace: timedelta, tombstone_ttl: timedelta
+        self,
+        clock,
+        takeover_delay: timedelta,
+        min_grace: timedelta,
+        tombstone_ttl: timedelta,
+        overhead_bytes: int = 0,
     ):
         self.clock = clock
         self.takeover_delay = takeover_delay
         self.min_grace = min_grace  # never check a fresh copy sooner than this
         self.tombstone_ttl = tombstone_ttl
         self.copies: dict[UUID, Copy] = {}
+        # Bytes of all copies: payload + overhead_bytes each. Changes only in apply and remove.
+        self.overhead_bytes = overhead_bytes
+        self.bytes = 0
         self.heap: list[tuple[datetime, int, UUID]] = []  # (check_at, stamp, job_id)
         self.stamps = itertools.count(1)
         # job_id -> (expiry, version). Version None: it completed, never accept it again.
@@ -103,6 +113,12 @@ class BackupStore:
         self._prune()
         return job_id in self.tombstones
 
+    def is_finished(self, job_id: UUID) -> bool:
+        """Did this job reach a final state recently (its tombstone blocks every version)?"""
+        self._prune()
+        entry = self.tombstones.get(job_id)
+        return entry is not None and entry[1] is None
+
     def _blocked(self, job: Job) -> bool:
         self._prune()
         entry = self.tombstones.get(job.id)
@@ -131,7 +147,9 @@ class BackupStore:
             return "removed"
         if held is None:
             copy = Copy(job, owner, lease_until, store_id, rank)
+            copy.size = len(encode_payload(job.payload)) + self.overhead_bytes
             self.copies[job.id] = copy
+            self.bytes += copy.size
             self._schedule(copy, self._first_check(copy))
             return "stored"
         if held.owner != owner:
@@ -175,6 +193,8 @@ class BackupStore:
         """Delete a copy. The tombstone blocks every later message for a final job, and
         snapshots no newer than the removed copy otherwise."""
         copy = self.copies.pop(job_id, None)
+        if copy is not None:
+            self.bytes -= copy.size
         if tombstone and (final or copy is not None):
             version = None if final or copy is None else copy.job.version
             self.add_tombstone(job_id, version)

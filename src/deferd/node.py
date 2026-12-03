@@ -218,6 +218,7 @@ class Node:
             zone=me.zone,
             started_at=clock.now(),
             protocol_version=PROTOCOL_VERSION,
+            revision=me.revision,
         )
 
         if transport is None:
@@ -276,6 +277,7 @@ class Node:
             node.metrics,
         )
         node.engine.copies = node.replication
+        node.engine.on_freeze = node.replication.check_after_freeze
         if settings.store is not None:
             node.store = resolve_store(settings.store, settings.app_name)
             node.persistence = Persistence(

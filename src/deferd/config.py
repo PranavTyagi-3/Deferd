@@ -105,6 +105,12 @@ class Settings:
     max_payload_bytes: int = 1 * MIB  # every copy travels between pods: keep payloads small
     max_concurrency: int = 100
     max_backup_copies: int = 400_000  # copies held for other pods; STOREs beyond it are refused
+    # Bytes of copies held for other pods (payload + backup_overhead_bytes each); STOREs beyond
+    # it are refused. None: 40% of the container memory limit, or 512 MiB without a limit.
+    max_backup_bytes: int | None = None
+    backup_overhead_bytes: int = 5120  # measured: a copy takes about 5 KB besides its payload
+    # Above this share of the container memory limit, STOREs are refused and schedule() warns.
+    memory_high_water: float = 0.8
     catch_up_rate: float = 100.0  # overdue jobs started per second after a takeover
     catch_up_burst: int = 100
 
@@ -197,6 +203,16 @@ class Settings:
                 raise ConfigurationError(f"{name} must be at least 1, got {value}")
         if self.job_overhead_bytes < 0:
             raise ConfigurationError("job_overhead_bytes can't be negative")
+        if self.backup_overhead_bytes < 0:
+            raise ConfigurationError("backup_overhead_bytes can't be negative")
+        if self.max_backup_bytes is not None and self.max_backup_bytes < 1:
+            raise ConfigurationError(
+                f"max_backup_bytes must be at least 1, got {self.max_backup_bytes}"
+            )
+        if not 0 < self.memory_high_water <= 1:
+            raise ConfigurationError(
+                f"memory_high_water must be above 0 and at most 1, got {self.memory_high_water}"
+            )
         if self.catch_up_rate <= 0 or self.rereplication_rate <= 0:
             raise ConfigurationError("catch_up_rate and rereplication_rate must be positive")
 
@@ -394,6 +410,9 @@ ENV_PARSERS = {
     "max_payload_bytes": int,
     "max_concurrency": int,
     "max_backup_copies": int,
+    "max_backup_bytes": int,
+    "backup_overhead_bytes": int,
+    "memory_high_water": float,
     "catch_up_rate": float,
     "catch_up_burst": int,
     "finished_retention": parse_seconds,

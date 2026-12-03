@@ -304,6 +304,11 @@ def check(
         for group in by_attempt.values():
             for prev, run in pairwise(group):
                 report.duplicates[_cause(prev, run, first_final is not None)] += 1
+        # An owner that died mid-run uses up that attempt, so the re-run has the next number,
+        # but the handler still ran twice.
+        for prev, run in pairwise(sorted(runs, key=lambda r: r.started_at)):
+            if prev.outcome == "interrupted" and run.attempt == prev.attempt + 1:
+                report.duplicates[_cause(prev, run, first_final is not None)] += 1
     if lateness:
         lateness.sort()
         report.max_lateness = lateness[-1]
@@ -313,7 +318,7 @@ def check(
 
 
 def _cause(prev: "Run", run: "Run", finished: bool) -> str:
-    """Why `run` repeated `prev` (the same attempt of the same job)."""
+    """Why `run` repeated `prev` (the same attempt, or the one after an interrupted attempt)."""
     if (prev.member, prev.incarnation) == (run.member, run.incarnation):
         kind = "re-run by the same member"
     elif prev.finished_at is None or prev.finished_at > run.started_at:

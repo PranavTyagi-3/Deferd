@@ -4,6 +4,45 @@ All notable changes are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/).
 
+## [0.1.0] - 2026-12-03
+
+This version can't talk to pods on 0.0.3 or older (the cluster protocol is now version 2).
+Upgrade every pod at once, or accept that a rolling update loses the jobs that only the old pods
+hold. Jobs in a store (`PERSISTED`, `DURABLE`) are recovered as usual.
+
+### Security
+- The handshake proof now covers the prover's role and both challenges. Before, a client without
+  the secret could join a node by relaying the node's own proof from a second connection.
+- Before authentication, a peer may send frames of at most 64 KB (was 16 MiB), and at most 64
+  unauthenticated connections are kept open; more are closed at once.
+
+### Changed
+- A job whose pod died while running it has used that attempt: it runs again after its retry
+  backoff, or is dead past `max_attempts` with the reason "owner died during run". Before, it ran
+  again at once without counting, so a job that crashed its pod moved from pod to pod forever.
+  A handler with `max_attempts=1` is now dead if its pod dies mid-run.
+- Backup placement prefers the pod with the fewest of our copies, not the newest pod. During a
+  rolling update (pods with different `pod-template-hash` labels), new-version pods are still
+  preferred. Before, the newest pod received every backup and could run out of memory.
+- Node access (zones, node-readiness checks) is retried every 10 minutes after a 403, and the
+  missing permission is one INFO line instead of two warnings.
+
+### Fixed
+- `schedule()` stores its own copy of the payload, and each attempt gets a fresh copy. Before, the
+  job kept the caller's dict, so later changes (even invalid values) reached the handler, and a
+  handler's changes carried into the retry.
+- A pod frozen longer than the failure timeout no longer runs the jobs that other pods took over
+  meanwhile: it asks them first when it wakes up.
+- The memory benchmark ran against removed APIs.
+
+### Added
+- A pod refuses new backup copies above 80% of its container memory limit
+  (`memory_high_water`), or past `max_backup_bytes` (default: 40% of the limit, or 512 MiB).
+  New jobs are never refused for memory; a warning is logged instead. Metric
+  `deferd_backup_bytes`.
+- Benchmarks on a kind cluster (`tests/k8s/test_benchmark.py`, results in
+  `benchmarks/results-kind.json`); the README's numbers now come from them.
+
 ## [0.0.3] - 2026-11-29
 
 ### Added

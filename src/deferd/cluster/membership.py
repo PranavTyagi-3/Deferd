@@ -493,6 +493,7 @@ def placeholder(peer: Peer) -> Member:
         zone=peer.zone,
         started_at=UNKNOWN_STARTED_AT,
         protocol_version=0,
+        revision=peer.revision,
     )
 
 
@@ -509,4 +510,5 @@ def fill_from_discovery(member: Member, peer: Peer | None) -> Member:
         started_at=member.started_at,
         protocol_version=member.protocol_version,
         labels=member.labels,
+        revision=member.revision if member.revision is not None else peer.revision,
     )

@@ -23,10 +23,11 @@ MEMBERS = "deferd_members"  # gauge, by membership state
 EVENT_LOOP_LAG = "deferd_event_loop_lag_seconds"
 # gauge: state changes of persisted jobs the store hasn't confirmed yet
 STORE_PENDING_WRITES = "deferd_store_pending_writes"
+BACKUP_BYTES = "deferd_backup_bytes"  # gauge: bytes of copies held for other pods
 STORE_UP = "deferd_store_up"  # gauge: 1 if the store answered its last health check, else 0
 STORE_CLAIMED = "deferd_store_claimed_total"  # counter: jobs claimed from dead owners in the store
 
-GAUGES = {JOBS_PENDING, UNDER_REPLICATED, MEMBERS, STORE_PENDING_WRITES, STORE_UP}
+GAUGES = {JOBS_PENDING, UNDER_REPLICATED, MEMBERS, STORE_PENDING_WRITES, STORE_UP, BACKUP_BYTES}
 
 LabelKey = tuple[tuple[str, str], ...]
 

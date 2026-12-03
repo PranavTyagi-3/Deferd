@@ -16,6 +16,7 @@ def make_member(
     node: str | None = "node-a",
     zone: str | None = "zone-1",
     started_at: datetime = T0,
+    revision: str | None = None,
 ) -> Member:
     return Member(
         member_id=member_id,
@@ -25,6 +26,7 @@ def make_member(
         zone=zone,
         started_at=started_at,
         protocol_version=1,
+        revision=revision,
     )
 
 
@@ -143,15 +145,106 @@ def test_unknown_zone_is_not_same_zone() -> None:
     assert ids(chosen) == ["same", "unknown"]
 
 
-def test_newer_member_preferred() -> None:
+def test_age_alone_is_not_a_rule_the_least_loaded_wins() -> None:
+    # Was test_newer_member_preferred: the newest pod used to win every copy (a crash loop).
     owner = make_member("owner", node="node-a")
     older = make_member("older", node="node-b", started_at=T0)
     newer = make_member("newer", node="node-c", started_at=T0 + timedelta(hours=1))
     view = make_view(owner, (older, MemberState.ALIVE), (newer, MemberState.ALIVE))
+    counts = {"older": 1, "newer": 5}
+
+    chosen = choose_backups(owner, view, 1, set(), copies=lambda mid: counts[mid])
+
+    assert ids(chosen) == ["older"]
+
+
+def test_rollout_prefers_the_new_revision_over_fewer_copies() -> None:
+    owner = make_member("owner", node="node-a", revision="old")
+    old = make_member("old", node="node-b", revision="old")
+    new = make_member("new", node="node-c", started_at=T0 + timedelta(hours=1), revision="new")
+    view = make_view(owner, (old, MemberState.ALIVE), (new, MemberState.ALIVE))
+    counts = {"old": 0, "new": 50}
+
+    chosen = choose_backups(owner, view, 1, set(), copies=lambda mid: counts[mid])
+
+    assert ids(chosen) == ["new"]
+
+
+def test_rollout_among_new_revision_pods_the_least_loaded_wins() -> None:
+    owner = make_member("owner", node="node-a", revision="old")
+    new_1 = make_member("new-1", node="node-b", started_at=T0 + timedelta(hours=1), revision="new")
+    new_2 = make_member("new-2", node="node-c", started_at=T0 + timedelta(hours=2), revision="new")
+    view = make_view(owner, (new_1, MemberState.ALIVE), (new_2, MemberState.ALIVE))
+    counts = {"new-1": 4, "new-2": 1}
+
+    chosen = choose_backups(owner, view, 1, set(), copies=lambda mid: counts[mid])
+
+    assert ids(chosen) == ["new-2"]
+
+
+def test_rollout_is_seen_when_the_owner_is_on_the_new_revision() -> None:
+    owner = make_member("owner", node="node-a", started_at=T0 + timedelta(hours=1), revision="new")
+    old = make_member("old", node="node-b", revision="old")
+    new = make_member("new", node="node-c", started_at=T0 + timedelta(minutes=30), revision="new")
+    view = make_view(owner, (old, MemberState.ALIVE), (new, MemberState.ALIVE))
+    counts = {"old": 0, "new": 9}
+
+    chosen = choose_backups(owner, view, 1, set(), copies=lambda mid: counts[mid])
+
+    assert ids(chosen) == ["new"]
+
+
+def test_one_revision_is_not_a_rollout() -> None:
+    owner = make_member("owner", node="node-a", revision="r1")
+    older = make_member("older", node="node-b", revision="r1")
+    newer = make_member("newer", node="node-c", started_at=T0 + timedelta(hours=1), revision="r1")
+    view = make_view(owner, (older, MemberState.ALIVE), (newer, MemberState.ALIVE))
+    counts = {"older": 0, "newer": 3}
+
+    chosen = choose_backups(owner, view, 1, set(), copies=lambda mid: counts[mid])
+
+    assert ids(chosen) == ["older"]
+
+
+def test_no_revisions_is_not_a_rollout() -> None:
+    owner = make_member("owner", node="node-a")
+    older = make_member("older", node="node-b")
+    newer = make_member("newer", node="node-c", started_at=T0 + timedelta(hours=1))
+    view = make_view(owner, (older, MemberState.ALIVE), (newer, MemberState.ALIVE))
+    counts = {"older": 0, "newer": 3}
+
+    chosen = choose_backups(owner, view, 1, set(), copies=lambda mid: counts[mid])
+
+    assert ids(chosen) == ["older"]
+
+
+def test_a_dead_pod_on_another_revision_is_not_a_rollout() -> None:
+    owner = make_member("owner", node="node-a", revision="r1")
+    older = make_member("older", node="node-b", revision="r1")
+    newer = make_member("newer", node="node-c", started_at=T0 + timedelta(hours=1), revision="r1")
+    gone = make_member("gone", node="node-d", started_at=T0 + timedelta(hours=2), revision="r2")
+    view = make_view(
+        owner,
+        (older, MemberState.ALIVE),
+        (newer, MemberState.ALIVE),
+        (gone, MemberState.DEAD),
+    )
+    counts = {"older": 0, "newer": 3}
+
+    chosen = choose_backups(owner, view, 1, set(), copies=lambda mid: counts[mid])
+
+    assert ids(chosen) == ["older"]
+
+
+def test_node_still_outranks_the_new_revision() -> None:
+    owner = make_member("owner", node="node-a", revision="old")
+    old_other = make_member("old", node="node-b", revision="old")
+    new_same = make_member("new", node="node-a", started_at=T0 + timedelta(hours=1), revision="new")
+    view = make_view(owner, (old_other, MemberState.ALIVE), (new_same, MemberState.ALIVE))
 
     chosen = choose_backups(owner, view, 1, set())
 
-    assert ids(chosen) == ["newer"]
+    assert ids(chosen) == ["old"]
 
 
 def test_node_outranks_age() -> None:

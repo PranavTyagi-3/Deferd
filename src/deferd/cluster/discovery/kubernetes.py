@@ -20,7 +20,7 @@ import random
 import re
 from collections.abc import AsyncIterator, Callable
 from dataclasses import dataclass, field
-from datetime import timedelta
+from datetime import datetime, timedelta
 from typing import Any
 
 from deferd.clock import Clock
@@ -30,6 +30,7 @@ from deferd.errors import ConfigurationError
 log = logging.getLogger("deferd.cluster.discovery.kubernetes")
 
 ZONE_LABEL = "topology.kubernetes.io/zone"
+NODE_ACCESS_RETRY = timedelta(minutes=10)  # after a 403 on nodes, try again this often
 ENV_POD_NAME = "DEFERD_POD_NAME"
 ENV_POD_NAMESPACE = "DEFERD_POD_NAMESPACE"
 ENV_POD_IP = "DEFERD_POD_IP"
@@ -118,6 +119,12 @@ def node_from_dict(d: dict) -> NodeRecord:
         zone=labels.get(ZONE_LABEL),
         ready=_is_ready(d.get("status") or {}),
     )
+
+
+def pod_revision(labels: dict[str, str]) -> str | None:
+    """The pod template revision: a Deployment sets pod-template-hash, a StatefulSet
+    controller-revision-hash."""
+    return labels.get("pod-template-hash") or labels.get("controller-revision-hash")
 
 
 def parse_selector(selector: str) -> dict[str, str]:
@@ -328,7 +335,8 @@ class KubernetesDiscovery(Discovery):
         self.identity = identity
         self.node_poll_interval = node_poll_interval
         self.zones: dict[str, str | None] = {}  # node -> zone
-        self.can_read_nodes = True
+        self.nodes_denied_until: datetime | None = None  # after a 403 on nodes: retry after this
+        self.nodes_denial_logged = False
         self.pods: dict[str, PodRecord] = {}  # the latest pod list, by name
 
     def me(self) -> Identity:
@@ -361,23 +369,41 @@ class KubernetesDiscovery(Discovery):
     async def description(self) -> str:
         return f"kubernetes namespace {self.me().namespace}, pods {await self.label_selector()}"
 
+    def may_read_nodes(self) -> bool:
+        """False for a while after the API refused to show us nodes."""
+        return self.nodes_denied_until is None or self.clock.now() >= self.nodes_denied_until
+
+    def nodes_denied(self) -> None:
+        # Node access is optional, so this is said once, not as a warning.
+        self.nodes_denied_until = self.clock.now() + NODE_ACCESS_RETRY
+        if not self.nodes_denial_logged:
+            self.nodes_denial_logged = True
+            log.info(
+                "not allowed to read nodes (403): zone-aware placement and node-readiness "
+                "checks are off. They are optional; grant 'get' on nodes to turn them on (see "
+                "deploy/kubernetes/rbac.yaml). Trying again every %d minutes.",
+                NODE_ACCESS_RETRY.total_seconds() // 60,
+            )
+
+    def nodes_allowed(self) -> None:
+        if self.nodes_denied_until is not None:
+            log.info("allowed to read nodes now: zones and node-readiness checks are on")
+        self.nodes_denied_until = None
+
     async def zone_of(self, node: str | None) -> str | None:
-        if node is None or not self.can_read_nodes:
+        if node is None or not self.may_read_nodes():
             return None
         if node in self.zones:
             return self.zones[node]
         try:
             record = await self.api().get_node(node)
         except Forbidden:
-            self.can_read_nodes = False
-            log.warning(
-                "not allowed to read nodes (403): continuing without zones; "
-                "grant 'get' on nodes for zone-aware placement"
-            )
+            self.nodes_denied()
             return None
         except Exception as e:
             log.warning("reading node %s failed (%s); no zone for now", node, e)
             return None
+        self.nodes_allowed()
         zone = record.zone if record is not None else None
         self.zones[node] = zone
         return zone
@@ -402,6 +428,7 @@ class KubernetesDiscovery(Discovery):
             address=f"{me.pod_ip}:{port}",
             node=me.node_name,
             zone=await self.zone_of(me.node_name),
+            revision=pod_revision(pod.labels) if pod is not None else None,
             leaving=pod is not None and pod.deletion_timestamp is not None,
         )
 
@@ -417,6 +444,7 @@ class KubernetesDiscovery(Discovery):
             address=f"{pod.ip}:{port}",
             node=pod.node_name,
             zone=await self.zone_of(pod.node_name),
+            revision=pod_revision(pod.labels),
             leaving=pod.deletion_timestamp is not None,
         )
 
@@ -443,6 +471,8 @@ class KubernetesDiscovery(Discovery):
         """
         while True:
             await self.clock.sleep_until(self.clock.now() + self.node_poll_interval)
+            if not self.may_read_nodes():
+                continue
             pods_by_node: dict[str, list[str]] = {}
             for pod in self.pods.values():
                 if pod.node_name:
@@ -451,11 +481,13 @@ class KubernetesDiscovery(Discovery):
                 try:
                     record = await self.api().get_node(node)
                 except Forbidden:
-                    log.warning("not allowed to read nodes (403): node checks are off")
-                    return
+                    self.nodes_denied()
+                    break  # try again after NODE_ACCESS_RETRY
+
                 except Exception as e:
                     log.warning("reading node %s failed (%s)", node, e)
                     continue
+                self.nodes_allowed()
                 if record is not None and not record.ready:
                     for name in pod_names:
                         on_not_ready(name)

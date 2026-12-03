@@ -14,6 +14,7 @@ class Peer:
     address: str
     node: str | None = None
     zone: str | None = None
+    revision: str | None = None  # which rollout the pod belongs to (Kubernetes)
     leaving: bool = False  # e.g. a pod with deletionTimestamp set
 
 

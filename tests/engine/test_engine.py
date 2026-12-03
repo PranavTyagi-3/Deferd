@@ -1,5 +1,6 @@
 """Engine details: the copies interface, the commit point, metrics."""
 
+import logging
 import random
 from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
@@ -9,6 +10,7 @@ from uuid import uuid4
 
 import pytest
 
+from deferd import memory
 from deferd import metrics as m
 from deferd.config import Settings
 from deferd.engine.engine import Engine
@@ -284,3 +286,57 @@ async def test_purge_at_is_set_for_an_unknown_handler(rig: Rig) -> None:
 def test_too_short_handler_retain_for_is_refused() -> None:
     with pytest.raises(ConfigurationError, match="retain_for must be at least 10 minutes"):
         Scheduler(app_name="ns").handler(retain_for=timedelta(minutes=1))
+
+
+# Memory warning
+
+
+def fake_memory(monkeypatch: pytest.MonkeyPatch, used: int) -> None:
+    monkeypatch.setattr(memory, "container_limit", lambda root=memory.CGROUP: 1000)
+    monkeypatch.setattr(memory, "memory_used", lambda root=memory.CGROUP: used)
+
+
+async def test_a_new_job_is_accepted_with_a_warning_when_memory_is_high(
+    rig: Rig, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    async def h(payload: Payload, ctx: JobContext) -> None: ...
+
+    rig.register("h", h)
+    fake_memory(monkeypatch, 850)
+    with caplog.at_level(logging.WARNING, logger="deferd.runtime.engine"):
+        job_id = await rig.engine.schedule("h", {})
+    assert rig.engine.get(job_id) is not None
+    assert "memory at 85% of the container limit" in caplog.text
+
+
+async def test_no_warning_when_memory_is_fine_or_unknown(
+    rig: Rig, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    async def h(payload: Payload, ctx: JobContext) -> None: ...
+
+    rig.register("h", h)
+    fake_memory(monkeypatch, 700)
+    with caplog.at_level(logging.WARNING, logger="deferd.runtime.engine"):
+        await rig.engine.schedule("h", {})
+        monkeypatch.setattr(memory, "container_limit", lambda root=memory.CGROUP: None)
+        await rig.clock.advance(seconds=5)
+        await rig.engine.schedule("h", {})
+    assert "memory at" not in caplog.text
+
+
+async def test_the_memory_warning_comes_at_most_once_a_minute(
+    rig: Rig, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    async def h(payload: Payload, ctx: JobContext) -> None: ...
+
+    rig.register("h", h)
+    fake_memory(monkeypatch, 900)
+    with caplog.at_level(logging.WARNING, logger="deferd.runtime.engine"):
+        for _ in range(5):
+            await rig.engine.schedule("h", {}, delay=timedelta(hours=1))
+        await rig.clock.advance(seconds=30)
+        await rig.engine.schedule("h", {}, delay=timedelta(hours=1))
+        assert caplog.text.count("memory at") == 1
+        await rig.clock.advance(seconds=31)
+        await rig.engine.schedule("h", {}, delay=timedelta(hours=1))
+    assert caplog.text.count("memory at") == 2

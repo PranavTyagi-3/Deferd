@@ -10,8 +10,6 @@ Delayed jobs for Python services on Kubernetes: a Celery and Redis-free alternat
 Your pods hold the jobs and back each other up; add a database only if you want jobs to survive
 everything restarting at once.
 
-**Status:** pre-alpha. The API may still change.
-
 ---
 
 ## The problem
@@ -230,6 +228,13 @@ silently.
   `schedule()` raises instead of quietly keeping fewer copies.
 - **Failover time.** A pod is declared dead after 15 seconds of silence (`DEFERD_DEAD_AFTER`), then
   its backups take over. A graceful shutdown hands jobs off without that wait.
+- **A pod dying mid-run uses up the attempt.** The job runs again on another pod after its retry
+  backoff, and is dead (`on_dead`, reason "owner died during run") past `max_attempts`. So a job
+  that crashes or freezes every pod it runs on stops instead of taking the cluster down.
+- **A frozen pod checks before it runs.** A pod whose event loop was blocked long enough for the
+  others to take its jobs over asks them first when it wakes up, and lets go of those jobs.
+- **Payloads are copied.** `schedule()` keeps its own copy of the payload, and each attempt gets a
+  fresh one: changing the dict afterwards, or inside a handler, changes nothing.
 
 ## Configuration
 
@@ -248,8 +253,24 @@ deployments touch:
 | `DEFERD_MAX_CONCURRENCY` | `100` | Handlers running at once per pod |
 | `DEFERD_MAX_PENDING_JOBS` | `200000` | Pending jobs a pod accepts before `CapacityExceeded` |
 | `DEFERD_SHUTDOWN_GRACE` | `30s` | Time allowed for handoff on shutdown; keep below the pod's grace period |
+| `DEFERD_REREPLICATION_RATE` | `200` | Jobs per second given new backups after a pod fails (see below) |
+| `DEFERD_MAX_BACKUP_BYTES` | 40% of the memory limit, or 512 MiB | Bytes of copies a pod holds for other pods (each is its payload plus about 5 KB); more are refused and placed elsewhere |
+| `DEFERD_MEMORY_HIGH_WATER` | `0.8` | Above this share of the container memory limit, a pod refuses new backup copies |
 | `DEFERD_ADMIN_PORT` | `9090` | Health, metrics and debug endpoints; `0` turns them off |
 | `DEFERD_LOG_JSON` | `false` | JSON logs |
+
+**Memory.** A pod refuses new backup copies when its container's memory use (read from the
+cgroup files) is above 80% of its limit, or when the copies it holds pass `DEFERD_MAX_BACKUP_BYTES`.
+The owner then places the copy on another pod. Your own `schedule()` calls are never refused for
+memory; the pod logs a warning, at most once a minute. Without a memory limit (local
+development, Windows) only the byte limit applies.
+
+**Sizing re-replication.** When a pod fails, its jobs have one copy until the survivors give them
+new backups, at `DEFERD_REREPLICATION_RATE` jobs per second. That window is about the jobs the
+failed pod held divided by the rate: 200,000 jobs at the default 200/s is about 17 minutes. For
+large pods, raise the rate (for example to 2000) if your network and CPU allow it; the cost is a
+burst of traffic between pods right after a failure. `deferd_under_replicated_jobs` shows the
+window closing.
 
 The full list, with comments, is the `Settings` class in
 [`src/deferd/config.py`](https://github.com/PranavTyagi-3/Deferd/blob/master/src/deferd/config.py).
@@ -270,20 +291,39 @@ From a shell in a pod, `deferd inspect members` and `deferd inspect job <id>` pr
 
 ## Performance
 
-Measured on one laptop, everything on localhost (`benchmarks/results.json`). Real pod-to-pod
-networks add their round-trip time to `REPLICATED` calls.
+Measured on a Kubernetes cluster built with [kind](https://kind.sigs.k8s.io/): Kubernetes 1.31, one
+control plane and three worker nodes, run as Docker containers on one 12-CPU machine. Three pods,
+one per worker, each with its scheduler container limited to **1 CPU and 768 MiB**. Traffic takes
+the production path: a load-generator pod calls the app's Service, the web container schedules
+through the local socket into `deferd run`, and backups and the store (Redis with
+`appendfsync always`) are real. Every benchmark also checks that every acknowledged job ran.
 
 | What | Result |
 |---|---|
-| `schedule()`, `MEMORY`, one process | about 56,000 jobs/s, p99 0.03 ms |
-| `schedule()`, `REPLICATED`, three processes | about 3,700 jobs/s, p50 16 ms, p99 46 ms |
-| Memory per pending job | about 0.9 KB on the owner, 1.9 KB per backup copy |
-| 10,000 jobs due at the same moment | all started within 1 s (p99 0.8 s) |
-| Owner killed just before a job is due | job ran 1.8 s late with `dead_after=2s`; with the default 15 s, expect about 15 s |
+| `schedule()`, one job per call, 32 calls in flight | `MEMORY` 634 jobs/s, `REPLICATED` 576, `PERSISTED` 570, `DURABLE` 523 |
+| Latency of one call (HTTP request included) | p50 48 to 59 ms, p99 65 to 105 ms, by policy |
+| `schedule()`, 50 jobs per call (a consumer's batch) | 4,385 jobs/s, `REPLICATED` |
+| 20,000 jobs due at the same moment | all ran within 25 s (p50 12.6 s), no duplicates; each run made two HTTP calls |
+| Memory per pending job | about 4.5 KB in total for the owner copy and one backup, 1 KiB payload |
+| Owner pod force-deleted 5 s before its 360 jobs were due | taken over within 5.7 s; the jobs ran at most 0.7 s late, no duplicates |
 
-Run them yourself with `uv run python -m benchmarks` (see [`benchmarks/README.md`](https://github.com/PranavTyagi-3/Deferd/blob/master/benchmarks/README.md)).
+How to read them:
 
-## When not to use deferd (yet)
+- **Most of a call's time is the HTTP request through the web container.** The four policies are
+  within about 20% of each other, so the backup round trip and the store write add little.
+- **A deleted pod is noticed at once.** Kubernetes reports it, so takeover doesn't wait for
+  `dead_after`. A pod that stops answering without being deleted (a frozen process, a node losing
+  power) is declared dead after 15 seconds of silence.
+- **All pods share one machine.** On separate machines, expect higher throughput and a real network
+  round trip added to each replicated call.
+
+Raw results are in
+[`benchmarks/results-kind.json`](https://github.com/PranavTyagi-3/Deferd/blob/master/benchmarks/results-kind.json).
+To run them: `DEFERD_E2E=1 DEFERD_E2E_BENCH=1 uv run pytest tests/k8s/test_benchmark.py -v -s`
+(needs Docker, kind and kubectl; about 35 minutes). Single-process microbenchmarks are in
+[`benchmarks/`](https://github.com/PranavTyagi-3/Deferd/tree/master/benchmarks).
+
+## When not to use deferd
 
 - Your jobs must survive every pod restarting at once, and you can't run a store for them.
 - You need to cancel or deduplicate scheduled jobs (planned).

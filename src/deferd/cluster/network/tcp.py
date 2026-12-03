@@ -41,6 +41,7 @@ RECONNECT_MIN = 0.05
 RECONNECT_MAX = 5.0
 CONNECT_TIMEOUT = 5.0
 HANDSHAKE_TIMEOUT = 5.0
+MAX_HANDSHAKES = 64  # inbound connections not yet authenticated; more are closed at once
 
 
 class PeerQueue:
@@ -143,6 +144,7 @@ class TcpTransport(Transport):
         self.pending: dict[UUID, tuple[asyncio.Future, str]] = {}  # message_id -> (reply, peer)
         self.inbound: set[Connection] = set()
         self.inbound_tasks: set[asyncio.Task] = set()
+        self.handshaking = 0  # inbound connections in the handshake right now
         self.server: asyncio.Server | None = None
         self.started = False
         self.stopped = False
@@ -310,7 +312,7 @@ class TcpTransport(Transport):
         async with asyncio.timeout(CONNECT_TIMEOUT):
             reader, writer = await asyncio.open_connection(host.strip("[]"), int(port))
         try:
-            peer = await self._handshake(reader, writer)
+            peer = await self._handshake(reader, writer, initiator=True)
             if peer.member_id != link.peer_id:
                 raise HandshakeError(f"expected {link.peer_id!r}, peer is {peer.member_id!r}")
         except BaseException:
@@ -320,14 +322,15 @@ class TcpTransport(Transport):
 
     # Handshake and incoming connections
 
-    async def _handshake(self, reader, writer) -> Hello:
+    async def _handshake(self, reader, writer, initiator: bool) -> Hello:
         async def send(message: Message) -> None:
             writer.write(self._frame(message)[1])
             await writer.drain()
 
         async def recv() -> Message:
             try:
-                envelope = wire.decode(await wire.read_frame(reader))
+                frame = await wire.read_frame(reader, wire.HANDSHAKE_FRAME_BYTES)
+                envelope = wire.decode(frame)
                 if envelope.type not in ("cluster.hello", "cluster.hello_proof"):
                     raise HandshakeError(f"unexpected {envelope.type} during handshake")
                 return wire.from_body(envelope.type, envelope.body)
@@ -335,7 +338,7 @@ class TcpTransport(Transport):
                 raise HandshakeError(f"handshake failed: {e!r}") from e
 
         async with asyncio.timeout(HANDSHAKE_TIMEOUT):
-            return await wire.handshake(send, recv, self.hello, self.secret)
+            return await wire.handshake(send, recv, self.hello, self.secret, initiator)
 
     async def _on_inbound(self, reader, writer) -> None:
         task = asyncio.current_task()
@@ -345,11 +348,19 @@ class TcpTransport(Transport):
         try:
             if self.stopped:
                 return
+            if self.handshaking >= MAX_HANDSHAKES:
+                log.warning(
+                    "refusing an inbound connection: %d handshakes already open", MAX_HANDSHAKES
+                )
+                return
+            self.handshaking += 1
             try:
-                peer = await self._handshake(reader, writer)
+                peer = await self._handshake(reader, writer, initiator=False)
             except (*WIRE_ERRORS, HandshakeError, TimeoutError) as e:
                 log.warning("rejected inbound connection: %r", e)
                 return
+            finally:
+                self.handshaking -= 1
             conn = Connection(reader, writer, peer, PeerQueue())
             self.inbound.add(conn)
             # The peer just reached us, so it's reachable. If our own link to it is backing

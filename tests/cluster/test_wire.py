@@ -194,8 +194,8 @@ def hello(member_id: str, versions: list[int] | None = None) -> Hello:
 
 async def shake(secret_a: bytes | None, secret_b: bytes | None, versions_b=None):
     pipe = Pipe()
-    a = wire.handshake(*pipe.side("a"), hello("a"), secret_a)
-    b = wire.handshake(*pipe.side("b"), hello("b", versions_b), secret_b)
+    a = wire.handshake(*pipe.side("a"), hello("a"), secret_a, initiator=True)
+    b = wire.handshake(*pipe.side("b"), hello("b", versions_b), secret_b, initiator=False)
     return await asyncio.gather(a, b, return_exceptions=True)
 
 
@@ -239,12 +239,58 @@ async def test_a_reflected_challenge_is_refused() -> None:
         return await theirs.get()
 
     with pytest.raises(HandshakeError, match="reflected"):
-        await wire.handshake(send, recv, hello("a"), b"s")
+        await wire.handshake(send, recv, hello("a"), b"s", initiator=False)
     assert not any(isinstance(m, AuthProof) for m in sent)
 
 
-def test_proofs_depend_on_secret_and_challenge() -> None:
-    proof = wire.prove(b"secret", b"c" * 32)
-    assert proof == wire.prove(b"secret", b"c" * 32)
-    assert proof != wire.prove(b"other", b"c" * 32)
-    assert proof != wire.prove(b"secret", b"d" * 32)
+def test_proofs_depend_on_secret_role_and_both_challenges() -> None:
+    c, d = b"c" * 32, b"d" * 32
+    proof = wire.prove(b"secret", wire.INITIATOR, c, d)
+    assert proof == wire.prove(b"secret", wire.INITIATOR, c, d)
+    assert proof != wire.prove(b"other", wire.INITIATOR, c, d)
+    assert proof != wire.prove(b"secret", wire.ACCEPTOR, c, d)  # the other direction
+    assert proof != wire.prove(b"secret", wire.INITIATOR, d, c)
+    assert proof != wire.prove(b"secret", wire.INITIATOR, c, c)
+
+
+async def test_a_proof_relayed_from_another_connection_is_refused() -> None:
+    # Without the secret: open two connections to a node, give it its own challenge from
+    # connection 1 on connection 2, and replay the proof it sends there on connection 1.
+    to_node1: asyncio.Queue = asyncio.Queue()
+    to_node2: asyncio.Queue = asyncio.Queue()
+    from_node1: asyncio.Queue = asyncio.Queue()
+    from_node2: asyncio.Queue = asyncio.Queue()
+
+    def side(inbox: asyncio.Queue, outbox: asyncio.Queue):
+        async def send(msg: Message) -> None:
+            await outbox.put(msg)
+
+        async def recv() -> Message:
+            return await asyncio.wait_for(inbox.get(), 1)
+
+        return send, recv
+
+    node = hello("node")
+    conn1 = asyncio.ensure_future(
+        wire.handshake(*side(to_node1, from_node1), node, b"secret", initiator=False)
+    )
+    conn2 = asyncio.ensure_future(
+        wire.handshake(*side(to_node2, from_node2), node, b"secret", initiator=False)
+    )
+    challenge1 = (await from_node1.get()).challenge
+    challenge2 = (await from_node2.get()).challenge
+    await to_node2.put(replace(hello("b"), challenge=challenge1))
+    await to_node1.put(replace(hello("b"), challenge=challenge2))
+    relayed = await from_node2.get()  # the node's proof on connection 2
+    await from_node1.get()  # its proof on connection 1, not useful to the attacker
+    await to_node1.put(relayed)
+    with pytest.raises(HandshakeError, match="authentication failed"):
+        await conn1
+    conn2.cancel()
+
+
+async def test_a_handshake_frame_over_64_kb_is_refused() -> None:
+    reader = asyncio.StreamReader()
+    reader.feed_data((wire.HANDSHAKE_FRAME_BYTES + 1).to_bytes(4, "big"))
+    with pytest.raises(wire.WireError, match="announced a frame"):
+        await wire.read_frame(reader, wire.HANDSHAKE_FRAME_BYTES)

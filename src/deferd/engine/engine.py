@@ -10,13 +10,15 @@ must not block. Replication provides both; NoCopies is for a pod running alone.
 
 import asyncio
 import inspect
+import json
 import logging
 import random
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from datetime import datetime, timedelta
 from typing import Any
 from uuid import UUID
 
+from deferd import memory
 from deferd import metrics as m
 from deferd.clock import Clock
 from deferd.config import Settings
@@ -34,10 +36,13 @@ from deferd.errors import (
 from deferd.jobs.durability import Durability, check_supported
 from deferd.jobs.job import Job, JobState, is_final, new_job_id, newer
 from deferd.jobs.payload import encode_payload
-from deferd.jobs.retry import is_expired, next_retry_at
+from deferd.jobs.retry import Backoff, is_expired, next_retry_at
 from deferd.metrics import Metrics
 
 log = logging.getLogger("deferd.runtime.engine")
+
+MEMORY_WARN_EVERY = 60.0  # seconds between "memory is high" warnings
+FREEZE_TICK = timedelta(seconds=1)  # how often the loop notes it is running, to see freezes
 
 
 class NoCopies:
@@ -111,6 +116,13 @@ class Engine:
         self.reserved_jobs = 0  # jobs between the capacity check and the commit
         self.reserved_bytes = 0
         self.running: set[UUID] = set()  # jobs with an attempt in progress
+        self.memory = memory.MemoryWatch(clock, settings.memory_high_water)
+        self.memory_warned_at: float | None = None
+        # After a freeze long enough for other pods to take our jobs over, ask them before
+        # starting any job. Set by the node: replication's check_after_freeze.
+        self.on_freeze: Callable[[list[UUID]], Awaitable[None]] | None = None
+        self.alive_at = clock.monotonic()  # the last time this event loop was seen running
+        self.freeze_check: asyncio.Task[None] | None = None
 
         self.ready: asyncio.Queue[UUID] = asyncio.Queue()  # due now
         self.overdue: asyncio.Queue[UUID] = asyncio.Queue()  # due long ago; through catch_up
@@ -133,6 +145,7 @@ class Engine:
             asyncio.create_task(self.timer.run(), name="deferd-timer"),
             asyncio.create_task(self._catch_up_loop(), name="deferd-catch-up"),
             asyncio.create_task(self._dispatch_loop(), name="deferd-dispatch"),
+            asyncio.create_task(self._freeze_loop(), name="deferd-freeze-check"),
         ]
 
     @property
@@ -170,8 +183,10 @@ class Engine:
     async def adopt(self, job: Job) -> None:
         """Become the owner of a job another pod had (takeover or handoff).
 
-        If we already hold a copy, keep the newer one. A copy that was RUNNING is in doubt (the
-        old owner may or may not have finished it), so it runs again here.
+        If we already hold a copy, keep the newer one. A copy that was RUNNING is in doubt: its
+        owner died during the attempt, perhaps because of the job itself. That counts as a
+        failed attempt, so the job runs again after its retry backoff, or is dead past
+        max_attempts. A job that crashes every pod it runs on stops this way.
         """
         if job.id in self.running:
             return  # running here already, so our copy is the newest
@@ -181,14 +196,18 @@ class Engine:
             self._forget(job.id)
             return
         now = self.clock.now()
-        if job.state == JobState.RUNNING:
-            job.transition(JobState.PENDING, now)
-        elif job.state != JobState.PENDING:
+        was_running = job.state == JobState.RUNNING
+        if not was_running and job.state != JobState.PENDING:
             raise ValueError(f"can't adopt job {job.id} in state {job.state}")
         job.owner_member = self.member_id
         job.owner_incarnation = self.incarnation
         self._hold(job, self._size(job))
         self.timer.remove(job.id)
+        if was_running:
+            job.transition(JobState.FAILED, now)
+            job.last_error = "owner died during run"
+            await self._after_failure(job, self._retry_policy(job), now, permanent=False)
+            return
         if job.due_at <= now:
             self.overdue.put_nowait(job.id)
         else:
@@ -222,7 +241,8 @@ class Engine:
         if at is not None and at.tzinfo is None:
             raise ConfigurationError("at must be a timezone-aware datetime")
         spec = self.handlers.get(handler)
-        payload_size = len(encode_payload(payload))
+        encoded = encode_payload(payload)
+        payload_size = len(encoded)
         if payload_size > self.settings.max_payload_bytes:
             raise PayloadTooLarge(
                 f"payload for {handler!r} is {payload_size} bytes; the limit is "
@@ -244,7 +264,9 @@ class Engine:
             id=new_job_id(now, self.rng),
             app_name=self.settings.app_name,
             handler=spec.name,
-            payload=payload,
+            # our own copy, from the checked bytes: later changes to the caller's dict don't
+            # reach the job
+            payload=json.loads(encoded),
             durability=policy,
             original_due_at=due_at,
             due_at=due_at,
@@ -259,6 +281,7 @@ class Engine:
         )
 
         self._check_capacity(size)
+        self._warn_if_memory_high(handler)
         # Count the job against the limits while its backup copy is on the way, so many
         # schedule() calls at once can't overshoot.
         self.reserved_jobs += 1
@@ -285,6 +308,21 @@ class Engine:
                 f"(max_pending_bytes={self.settings.max_pending_bytes})"
             )
 
+    def _warn_if_memory_high(self, handler: str) -> None:
+        """New jobs are never refused for memory; log a warning, at most once a minute."""
+        share = self.memory.used_share()
+        if share is None or share <= self.memory.high_water:
+            return
+        now = self.clock.monotonic()
+        if self.memory_warned_at is not None and now - self.memory_warned_at < MEMORY_WARN_EVERY:
+            return
+        self.memory_warned_at = now
+        log.warning(
+            "memory at %d%% of the container limit; accepting a job for %r anyway",
+            round(share * 100),
+            handler,
+        )
+
     def _size(self, job: Job) -> int:
         return len(encode_payload(job.payload)) + self.settings.job_overhead_bytes
 
@@ -298,6 +336,39 @@ class Engine:
         self.jobs.pop(job_id, None)
         self.total_bytes -= self.sizes.pop(job_id, 0)
         self.metrics.set(m.JOBS_PENDING, len(self.jobs))
+
+    # ---------------------------------------------------------------- freezes
+
+    async def _freeze_loop(self) -> None:
+        while True:
+            await self.clock.sleep_until(self.clock.now() + FREEZE_TICK)
+            self._note_freeze()
+
+    def _note_freeze(self) -> None:
+        """If this event loop was frozen longer than suspect_after, other pods may have taken our
+        jobs over: start checking with them. Called by the tick and before every attempt, so
+        whichever runs first after the freeze sees it."""
+        now = self.clock.monotonic()
+        frozen = now - self.alive_at
+        self.alive_at = now
+        if frozen <= self.settings.suspect_after.total_seconds():
+            return
+        if self.on_freeze is None or self.freeze_check is not None:
+            return
+        log.warning(
+            "this process was frozen for %.1fs; checking with other pods before starting jobs",
+            frozen,
+        )
+        self.freeze_check = asyncio.create_task(self._check_after_freeze())
+
+    async def _check_after_freeze(self) -> None:
+        try:
+            ids = [job_id for job_id in self.jobs if job_id not in self.running]
+            await self.on_freeze(ids)  # type: ignore[misc]
+        except Exception:
+            log.exception("checking jobs after a freeze failed; running them anyway")
+        finally:
+            self.freeze_check = None
 
     # ---------------------------------------------------------------- running jobs
 
@@ -331,6 +402,9 @@ class Engine:
             self.slots.release()
 
     async def _run_attempt(self, job_id: UUID) -> None:
+        self._note_freeze()
+        if self.freeze_check is not None:
+            await asyncio.shield(self.freeze_check)  # it may let go of this job
         job = self.jobs.get(job_id)
         if job is None or job.state != JobState.PENDING or job_id in self.running or self.stopping:
             return  # handed off, taken back, or already running
@@ -400,11 +474,25 @@ class Engine:
             job.last_error = f"timed out after {job.timeout}"
         else:
             job.last_error = result.error
-        if result.outcome == Outcome.FAILED_PERMANENT or job.attempt >= job.max_attempts:
+        permanent = result.outcome == Outcome.FAILED_PERMANENT
+        await self._after_failure(job, spec.retry, now, permanent)
+
+    def _retry_policy(self, job: Job) -> Backoff:
+        """The job's handler's retry policy, or the default if it isn't registered here."""
+        try:
+            return self.handlers.get(job.handler).retry
+        except UnknownHandler:
+            return self.settings.default_retry
+
+    async def _after_failure(
+        self, job: Job, retry: Backoff, now: datetime, permanent: bool
+    ) -> None:
+        """A FAILED job: retry it after its backoff, or finish it as dead or expired."""
+        if permanent or job.attempt >= job.max_attempts:
             job.transition(JobState.DEAD, now)
             await self._finish(job)
             return
-        retry_at = next_retry_at(job, now, self.rng, spec.retry)
+        retry_at = next_retry_at(job, now, self.rng, retry)
         if is_expired(job, retry_at):
             job.transition(JobState.EXPIRED, now)
             await self._finish(job)

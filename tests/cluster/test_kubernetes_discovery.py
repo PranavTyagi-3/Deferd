@@ -230,6 +230,34 @@ async def test_deletion_timestamp_marks_leaving_and_node_is_reported(k8s_env: No
     assert by_id["b"].leaving and by_id["b"].node == "n2"
 
 
+async def test_revision_comes_from_pod_template_hash_then_controller_revision_hash(
+    k8s_env: None,
+) -> None:
+    both = {"app": "web", "pod-template-hash": "abc", "controller-revision-hash": "x"}
+    src = FakeSource(
+        [
+            pod("a", labels={"app": "web", "pod-template-hash": "abc"}),
+            pod("b", labels={"app": "web", "controller-revision-hash": "web-7"}),
+            pod("c", labels=both),
+            pod("d", labels={"app": "web"}),
+        ]
+    )
+    d, clock = make(src)
+    snap = await next_snapshot(d.watch(), clock)
+    assert {p.member_id: p.revision for p in snap} == {
+        "a": "abc",
+        "b": "web-7",
+        "c": "abc",
+        "d": None,
+    }
+
+
+async def test_self_info_has_the_revision(k8s_env: None) -> None:
+    src = FakeSource([pod("web-0", labels={"app": "web", "pod-template-hash": "abc"})])
+    d, _ = make(src)
+    assert (await d.self_info()).revision == "abc"
+
+
 async def test_address_uses_the_named_port(k8s_env: None) -> None:
     src = FakeSource(
         [
@@ -288,17 +316,18 @@ async def test_zone_comes_from_node_label_and_is_cached_per_node(k8s_env: None) 
     assert src.node_reads == 2
 
 
-async def test_forbidden_nodes_degrade_to_no_zones_and_log_once(
+async def test_forbidden_nodes_degrade_to_no_zones_with_one_info_line(
     k8s_env: None, caplog: pytest.LogCaptureFixture
 ) -> None:
     src = FakeSource([pod("a", node="n1"), pod("b", node="n2")])
     src.nodes_forbidden = True
     d, clock = make(src)
-    with caplog.at_level("WARNING"):
+    with caplog.at_level("INFO"):
         snap = await next_snapshot(d.watch(), clock)
     assert [p.zone for p in snap] == [None, None]
     assert src.node_reads == 1  # not retried for the second pod
-    assert sum("403" in r.message for r in caplog.records) == 1
+    denials = [r for r in caplog.records if "403" in r.message]
+    assert [r.levelname for r in denials] == ["INFO"]  # optional, so not a warning
 
 
 # watch
@@ -420,11 +449,24 @@ async def test_pods_on_a_node_that_is_not_ready_are_reported(k8s_env: None) -> N
     await asyncio.gather(task, return_exceptions=True)
 
 
-async def test_node_checks_stop_when_nodes_are_forbidden(k8s_env: None) -> None:
+async def test_node_checks_pause_when_forbidden_and_resume_once_granted(
+    k8s_env: None, caplog: pytest.LogCaptureFixture
+) -> None:
     src = FakeSource([pod("a", node="n1")])
+    src.nodes["n1"] = NodeRecord(name="n1", zone="z1", ready=False)
     d, clock = make(src)
     await next_snapshot(d.watch(), clock)
     src.nodes_forbidden = True
-    task = asyncio.ensure_future(d.watch_nodes(lambda name: None))
-    await clock.advance(seconds=10)
-    assert task.done() and task.exception() is None
+    not_ready: list[str] = []
+    task = asyncio.ensure_future(d.watch_nodes(not_ready.append))
+    with caplog.at_level("INFO"):
+        await clock.advance(seconds=10)
+        reads = src.node_reads
+        await clock.advance(minutes=5)
+        assert src.node_reads == reads  # not asked again for a while
+        src.nodes_forbidden = False  # the RBAC is granted, no restart
+        await clock.advance(minutes=6)
+    assert not_ready and set(not_ready) == {"a"}  # checked again every poll once allowed
+    assert any("allowed to read nodes now" in r.message for r in caplog.records)
+    assert not task.done()
+    task.cancel()

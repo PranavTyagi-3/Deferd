@@ -264,6 +264,24 @@ class Inbox:
         return await asyncio.wait_for(self.queue.get(), timeout)
 
 
+async def test_connections_beyond_the_handshake_limit_are_closed_at_once(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(tcp, "MAX_HANDSHAKES", 1)
+    b = await transport("b")
+    host, _, port = b.address.rpartition(":")
+    try:
+        _, first = await asyncio.open_connection(host, int(port))  # stays in the handshake
+        await wait(0.1)
+        second_reader, second = await asyncio.open_connection(host, int(port))
+        hello_or_eof = await asyncio.wait_for(second_reader.read(), 2.0)
+        assert hello_or_eof == b""  # closed without even a HELLO
+        first.close()
+        second.close()
+    finally:
+        await b.stop()
+
+
 async def test_reset_reconnects_and_keeps_queued_messages() -> None:
     a, b = await transport("a"), await transport("b")
     inbox = Inbox()

@@ -20,6 +20,7 @@ class Member:
     started_at: datetime
     protocol_version: int
     labels: dict[str, str] = field(default_factory=dict)
+    revision: str | None = None  # the pod template revision, from discovery
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -31,6 +32,7 @@ class Member:
             "started_at": self.started_at,
             "protocol_version": self.protocol_version,
             "labels": dict(self.labels),
+            "revision": self.revision,
         }
 
     @staticmethod
@@ -44,4 +46,5 @@ class Member:
             started_at=d["started_at"],
             protocol_version=d["protocol_version"],
             labels=dict(d.get("labels") or {}),
+            revision=d.get("revision"),
         )

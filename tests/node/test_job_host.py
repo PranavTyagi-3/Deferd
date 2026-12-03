@@ -8,6 +8,7 @@ from uuid import uuid4
 from deferd import Durability, JobContext, Scheduler
 from deferd.engine.engine import Engine
 from deferd.jobs.job import Job, JobState
+from deferd.jobs.retry import Backoff
 from deferd.testing import FakeClock
 from deferd.testing.pytest_plugin import Runs
 
@@ -108,12 +109,13 @@ async def test_adopt_keeps_the_newer_copy_and_drops_final_ones(
         assert engine.get(job.id) is None
 
 
-async def test_adopt_running_copy_reruns_it_without_using_an_attempt(
+async def test_adopt_running_copy_uses_up_the_attempt_and_waits_its_backoff(
     make_scheduler: MakeScheduler, running: Running, fake_clock: FakeClock, runs: Runs
 ) -> None:
+    # Its owner died during attempt 2: that counts, so attempt 3 runs after the backoff.
     sched = make_scheduler()
 
-    @sched.handler()
+    @sched.handler(retry=Backoff(base=timedelta(seconds=30), jitter=0))
     async def h(payload: Payload, ctx: JobContext) -> None: ...
 
     async with running(sched):
@@ -121,8 +123,36 @@ async def test_adopt_running_copy_reruns_it_without_using_an_attempt(
         job.state = JobState.RUNNING
         job.attempt = 2
         await engine_of(sched).adopt(job)
+        held = engine_of(sched).get(job.id)
+        assert held is not None and held.state == JobState.PENDING
+        assert held.last_error == "owner died during run"
+        await fake_clock.advance(seconds=59)
+        assert runs.attempts("h") == []  # backoff for attempt 2: 30 s * 2
+        await fake_clock.advance(seconds=2)
+    assert [r.attempt for r in runs.attempts("h")] == [3]
+
+
+async def test_adopt_running_copy_on_its_last_attempt_is_dead(
+    make_scheduler: MakeScheduler, running: Running, fake_clock: FakeClock, runs: Runs
+) -> None:
+    # A job that kills every pod it runs on stops after max_attempts.
+    dead: list[Job] = []
+    sched = make_scheduler(on_dead=dead.append)
+
+    @sched.handler()
+    async def h(payload: Payload, ctx: JobContext) -> None: ...
+
+    async with running(sched):
+        job = foreign_job(fake_clock, due_in=-timedelta(seconds=1))
+        job.state = JobState.RUNNING
+        job.attempt = job.max_attempts
+        await engine_of(sched).adopt(job)
         await fake_clock.settle()
-    assert [r.attempt for r in runs.attempts("h")] == [2]
+        assert engine_of(sched).get(job.id) is None
+    assert runs.attempts("h") == []
+    assert [(d.id, d.state, d.last_error) for d in dead] == [
+        (job.id, JobState.DEAD, "owner died during run")
+    ]
 
 
 async def test_release_pending_job_removes_it_from_the_timer(

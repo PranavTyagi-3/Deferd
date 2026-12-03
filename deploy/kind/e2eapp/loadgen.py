@@ -16,7 +16,7 @@ from collections import Counter
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-import httpx
+import aiohttp
 
 APP_URL = "http://deferd-e2e:8000"
 SINK_URL = "http://deferd-e2e-sink:8080"
@@ -38,16 +38,19 @@ async def main(args: argparse.Namespace) -> dict[str, Any]:
         return rng_state / 0x7FFFFFFF
 
     pad = "x" * (args.payload_kb * 1024)
-    at_fixed = (
-        datetime.now(UTC) + timedelta(seconds=args.at_offset)
-        if args.at_offset is not None
-        else None
+    if args.at is not None:
+        at_fixed: datetime | None = datetime.fromtimestamp(args.at, UTC)
+    elif args.at_offset is not None:
+        at_fixed = datetime.now(UTC) + timedelta(seconds=args.at_offset)
+    else:
+        at_fixed = None
+    # aiohttp, not httpx: httpx manages about 100 requests/s with 32 in flight, so the
+    # benchmarks would measure the load generator instead of deferd.
+    timeout = aiohttp.ClientTimeout(total=60)
+    app = aiohttp.ClientSession(
+        APP_URL, timeout=timeout, connector=aiohttp.TCPConnector(limit=args.concurrency)
     )
-    limits = httpx.Limits(
-        max_connections=args.concurrency, max_keepalive_connections=args.concurrency
-    )
-    app = httpx.AsyncClient(base_url=APP_URL, timeout=60.0, limits=limits)
-    sink = httpx.AsyncClient(base_url=SINK_URL, timeout=60.0)
+    sink = aiohttp.ClientSession(SINK_URL, timeout=timeout)
     errors: Counter[str] = Counter()
     latencies: list[float] = []
     acked = 0
@@ -94,10 +97,10 @@ async def main(args: argparse.Namespace) -> dict[str, Any]:
                 dues.append(due)
             t0 = time.perf_counter()
             try:
-                response = await app.post("/schedule", json={"jobs": jobs})
-                response.raise_for_status()
-                results = response.json()["results"]
-            except (httpx.HTTPError, ValueError, KeyError) as e:
+                async with app.post("/schedule", json={"jobs": jobs}) as response:
+                    response.raise_for_status()
+                    results = (await response.json())["results"]
+            except (aiohttp.ClientError, TimeoutError, ValueError, KeyError) as e:
                 errors[f"http:{type(e).__name__}"] += size
                 return
             latencies.append(time.perf_counter() - t0)
@@ -111,17 +114,16 @@ async def main(args: argparse.Namespace) -> dict[str, Any]:
         if ok:
             for attempt in range(5):
                 try:
-                    (
-                        await sink.post("/acked", json={"tag": args.tag, "jobs": ok})
-                    ).raise_for_status()
+                    async with sink.post("/acked", json={"tag": args.tag, "jobs": ok}) as r:
+                        r.raise_for_status()
                     break
-                except httpx.HTTPError:
+                except (aiohttp.ClientError, TimeoutError):
                     await asyncio.sleep(0.5 * (attempt + 1))
 
     await asyncio.gather(*(one_batch(k) for k in range(batches)))
     duration = time.perf_counter() - start
-    await app.aclose()
-    await sink.aclose()
+    await app.close()
+    await sink.close()
     return {
         "tag": args.tag,
         "requested": args.count,
@@ -152,6 +154,7 @@ if __name__ == "__main__":
     parser.add_argument("--delay-min", type=float, default=30.0)
     parser.add_argument("--delay-max", type=float, default=60.0)
     parser.add_argument("--at-offset", type=float, default=None, help="every job due at now + this")
+    parser.add_argument("--at", type=float, default=None, help="every job due at this Unix time")
     parser.add_argument(
         "--durability", default="replicated", help="or 'handler' to use the handler's own policy"
     )

@@ -1,0 +1,79 @@
+{
+  "environment": {
+    "cluster": "kind: 1 control plane + 3 workers, as Docker containers on one machine",
+    "kubernetes": "v1.31.0",
+    "docker_cpus": "12",
+    "docker_memory_gib": 11.4,
+    "host": "Windows-11-10.0.26300-SP0",
+    "pods": "3 replicas, one per worker; scheduler container limited to 1 CPU and 768 MiB",
+    "path": "load-generator pod -> Service -> web container -> local socket -> deferd run",
+    "store": "Redis 7 with appendfsync always"
+  },
+  "results": [
+    {
+      "benchmark": "schedule",
+      "case": "memory, one job per call",
+      "jobs": 6000,
+      "jobs_per_s": 633.6,
+      "p50_ms": 47.8,
+      "p99_ms": 65.3
+    },
+    {
+      "benchmark": "schedule",
+      "case": "replicated, one job per call",
+      "jobs": 6000,
+      "jobs_per_s": 575.5,
+      "p50_ms": 52.9,
+      "p99_ms": 65.9
+    },
+    {
+      "benchmark": "schedule",
+      "case": "persisted, one job per call",
+      "jobs": 6000,
+      "jobs_per_s": 570.4,
+      "p50_ms": 53.5,
+      "p99_ms": 67.9
+    },
+    {
+      "benchmark": "schedule",
+      "case": "durable, one job per call",
+      "jobs": 6000,
+      "jobs_per_s": 522.5,
+      "p50_ms": 58.6,
+      "p99_ms": 104.7
+    },
+    {
+      "benchmark": "schedule",
+      "case": "replicated, 50 jobs per call",
+      "jobs": 30000,
+      "jobs_per_s": 4384.7,
+      "p50_ms_per_call": 172.6
+    },
+    {
+      "benchmark": "lateness",
+      "case": "20000 replicated jobs due at the same moment",
+      "jobs": 20000,
+      "p50_s": 12.55,
+      "p99_s": 24.354,
+      "max_s": 24.604,
+      "duplicates": 0
+    },
+    {
+      "benchmark": "memory",
+      "case": "replicated, 1 KiB payload, owner copy + one backup copy",
+      "jobs": 60000,
+      "cluster_mib_before": 252,
+      "cluster_mib_after": 513,
+      "bytes_per_job": 4556
+    },
+    {
+      "benchmark": "failover",
+      "case": "owner force-deleted 5 s before its jobs were due (dead_after 15 s)",
+      "jobs": 600,
+      "owner_held": 360,
+      "max_lateness_s": 0.673,
+      "kill_to_last_start_s": 5.7,
+      "duplicates": 0
+    }
+  ]
+}

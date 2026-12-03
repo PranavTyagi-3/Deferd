@@ -1,7 +1,7 @@
 [project]
 name = "deferd"
-version = "0.0.3"
-description = "Delayed jobs for Python on Kubernetes: a Celery and Redis-free alternative, no broker or database needed."
+version = "0.1.0"
+description = "Delayed and background jobs for Python on Kubernetes: a Celery and Redis-free alternative, no broker or database needed."
 readme = "README.md"
 requires-python = ">=3.12"
 license = "MIT"
@@ -15,16 +15,32 @@ keywords = [
     "asyncio",
     "fastapi",
     "celery-alternative",
+    "celery",
+    "task-queue",
+    "background-jobs",
+    "background-tasks",
+    "deferred",
+    "delayed-execution",
+    "distributed",
+    "k8s",
+    "redis",
+    "mysql",
+    "mongodb",
+    "elasticsearch",
+    "high-availability",
 ]
 classifiers = [
-    "Development Status :: 2 - Pre-Alpha",
+    "Development Status :: 4 - Beta",
     "Framework :: AsyncIO",
+    "Framework :: FastAPI",
     "Intended Audience :: Developers",
     "Operating System :: OS Independent",
     "Programming Language :: Python :: 3",
     "Programming Language :: Python :: 3 :: Only",
     "Programming Language :: Python :: 3.12",
     "Programming Language :: Python :: 3.13",
+    "Topic :: Software Development :: Libraries :: Python Modules",
+    "Topic :: System :: Clustering",
     "Topic :: System :: Distributed Computing",
     "Typing :: Typed",
 ]
@@ -39,7 +55,6 @@ mongo      = ["pymongo>=4.13"]           # native async API (AsyncMongoClient)
 elasticsearch = ["elasticsearch[async]>=8.13,<9"]
 redis      = ["redis>=5.0"]              # redis.asyncio
 kubernetes = ["lightkube>=0.15"]
-otel       = ["opentelemetry-api>=1.25"]
 all        = ["deferd[mysql,mongo,redis,elasticsearch,kubernetes]"]
 
 [project.urls]
@@ -140,6 +155,6 @@ layers = [
     "deferd.engine | deferd.cluster | deferd.stores",
     "deferd.config",
     "deferd.jobs",
-    "deferd.metrics | deferd.log | deferd.clock",
+    "deferd.metrics | deferd.log | deferd.clock | deferd.memory",
     "deferd.errors",
 ]

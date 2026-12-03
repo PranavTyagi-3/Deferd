@@ -269,3 +269,35 @@ def test_finished_retention_must_be_at_least_ten_minutes() -> None:
     Settings(app_name="ns", finished_retention=timedelta(minutes=10)).validate()
     with pytest.raises(ConfigurationError, match="late write"):
         Settings(app_name="ns", finished_retention=timedelta(minutes=9)).validate()
+
+
+# ---------------------------------------------------------------- backup memory settings
+
+
+def test_backup_memory_settings_defaults() -> None:
+    s = Settings(app_name="ns")
+    assert s.max_backup_bytes is None  # auto: see Replication
+    assert s.backup_overhead_bytes == 5120
+    assert s.memory_high_water == 0.8
+    s.validate(network=False)
+
+
+def test_max_backup_bytes_from_env_and_code() -> None:
+    env = {"DEFERD_MAX_BACKUP_BYTES": "268435456", "DEFERD_MEMORY_HIGH_WATER": "0.9"}
+    s = Settings.from_env(env, app_name="ns")
+    assert (s.max_backup_bytes, s.memory_high_water) == (256 * 1024 * 1024, 0.9)
+    assert Settings.from_env(env, app_name="ns", max_backup_bytes=5).max_backup_bytes == 5
+    with pytest.raises(ConfigurationError, match="DEFERD_MAX_BACKUP_BYTES"):
+        Settings.from_env({"DEFERD_MAX_BACKUP_BYTES": "lots"}, app_name="ns")
+
+
+def test_backup_memory_settings_are_validated() -> None:
+    for name, value in (
+        ("max_backup_bytes", 0),
+        ("backup_overhead_bytes", -1),
+        ("memory_high_water", 0),
+        ("memory_high_water", 1.5),
+    ):
+        bad: dict[str, Any] = {name: value}
+        with pytest.raises(ConfigurationError, match=name):
+            Settings(app_name="ns", **bad).validate(network=False)

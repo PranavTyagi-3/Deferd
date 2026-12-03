@@ -28,12 +28,14 @@ from collections.abc import Awaitable, Callable
 from datetime import datetime
 from uuid import UUID
 
+from deferd import memory
 from deferd import metrics as m
 from deferd.clock import Clock
-from deferd.cluster.membership import EventKind, Membership, MembershipEvent
+from deferd.cluster.membership import EventKind, Membership, MembershipEvent, MemberState
 from deferd.cluster.network.base import Sender, Transport, TransportError
 from deferd.config import Settings
 from deferd.jobs.job import Job, is_final
+from deferd.jobs.payload import encode_payload
 from deferd.metrics import Metrics
 from deferd.replication.backup import BackupStore, Copy, TakeoverWatcher
 from deferd.replication.handoff import HandoffReport, hand_off
@@ -48,6 +50,8 @@ from deferd.replication.messages import (
     StatusQuery,
     Store,
     Takeover,
+    WhoOwns,
+    WhoOwnsReply,
 )
 from deferd.replication.owner import Replicator, Rereplicator, snapshot
 
@@ -78,8 +82,17 @@ class Replication:
         self.metrics = metrics or Metrics()
 
         self.backups = BackupStore(
-            clock, settings.takeover_delay, settings.min_grace, settings.tombstone_ttl
+            clock,
+            settings.takeover_delay,
+            settings.min_grace,
+            settings.tombstone_ttl,
+            settings.backup_overhead_bytes,
         )
+        self.memory = memory.MemoryWatch(clock, settings.memory_high_water)
+        # None means automatic: a share of the container memory limit, if there is one
+        self.max_backup_bytes = memory.default_backup_bytes(memory.container_limit())
+        if settings.max_backup_bytes is not None:
+            self.max_backup_bytes = settings.max_backup_bytes
         self.replicator = Replicator(self)
         self.rereplicator = Rereplicator(self)
         self.watcher = TakeoverWatcher(self)
@@ -137,6 +150,7 @@ class Replication:
                 ReleaseBackup: self.on_release_backup,
                 Takeover: self.on_takeover,
                 Handoff: self.on_handoff,
+                WhoOwns: self.on_who_owns,
             }
             for message_type, handler in handlers.items():
                 self.transport.subscribe(message_type, handler)
@@ -214,14 +228,26 @@ class Replication:
             return Ack(ok=False, reason="leaving")
         if len(self.backups) + len(msg.jobs) > self.settings.max_backup_copies:
             return Ack(ok=False, reason="backup copies full")
+        # Count the incoming copies like apply() does: payload plus a fixed overhead each.
+        incoming = sum(
+            len(encode_payload(job.payload)) + self.settings.backup_overhead_bytes
+            for job in msg.jobs
+            if job.id not in self.backups
+        )
+        if self.backups.bytes + incoming > self.max_backup_bytes:
+            return Ack(ok=False, reason="backup bytes full")
+        if self.memory.is_high():
+            return Ack(ok=False, reason="memory nearly full")
         for i, job in enumerate(msg.jobs):
             rank = msg.ranks[i] if msg.ranks else 0
             self._apply(sender, job, store=True, store_id=msg.store_id, rank=rank)
+        self.metrics.set(m.BACKUP_BYTES, self.backups.bytes)
         return Ack()
 
     async def on_discard(self, sender: Sender, msg: Discard) -> Ack:
         if not self._retired(sender):
             self.backups.discard(sender.member_id, msg.store_id, msg.job_ids)
+            self.metrics.set(m.BACKUP_BYTES, self.backups.bytes)
         return Ack()
 
     async def on_started(self, sender: Sender, msg: Started) -> Ack:
@@ -242,6 +268,7 @@ class Replication:
         if not self._retired(sender):
             for job_id in msg.job_ids:
                 self.backups.complete(sender.member_id, job_id)
+            self.metrics.set(m.BACKUP_BYTES, self.backups.bytes)
         return Ack()
 
     # Messages to us as an owner
@@ -264,18 +291,9 @@ class Replication:
             # Another pod owns it now with a newer version: stop owning our older one. Two
             # backups that both took it over (the first TAKEOVER was lost) have the same
             # version: the one with the lower member id keeps it, and tells the other.
-            mine = self.engine.get(job_id)
-            if mine is not None and not is_final(mine.state):
-                if mine.version == version and sender.member_id > self.membership.me.member_id:
-                    mine_ids.append(job_id)
-                    mine_versions.append(version)
-                elif mine.version <= version:
-                    if self.engine.release(job_id) is not None:
-                        log.warning(
-                            "%s took over job %s; no longer owning it", sender.member_id, job_id
-                        )
-                        self.replicator.forget([job_id], discard_copy=True)
-                        self.rereplicator.discard([job_id])
+            if self._other_owns(sender.member_id, job_id, version):
+                mine_ids.append(job_id)
+                mine_versions.append(version)
             # A copy we hold for some other owner is out of date now.
             copy = self.backups.get(job_id)
             if (
@@ -287,6 +305,77 @@ class Replication:
         if mine_ids:
             self.spawn(self._send_takeover(mine_ids, mine_versions, only=sender.member_id))
         return None
+
+    def _other_owns(self, other: str, job_id: UUID, version: int) -> bool:
+        """`other` owns job_id at `version` now: stop owning our copy if it's older. Returns True
+        when we keep it instead (same version, and our member id is lower), so the caller can
+        tell `other` with a TAKEOVER."""
+        mine = self.engine.get(job_id)
+        if mine is None or is_final(mine.state):
+            return False
+        if mine.version == version and other > self.membership.me.member_id:
+            return True
+        if mine.version <= version and self.engine.release(job_id) is not None:
+            log.warning("%s took over job %s; no longer owning it", other, job_id)
+            self.replicator.forget([job_id], discard_copy=True)
+            self.rereplicator.discard([job_id])
+        return False
+
+    async def on_who_owns(self, sender: Sender, msg: WhoOwns) -> WhoOwnsReply:
+        reply = WhoOwnsReply()
+        for job_id in msg.job_ids:
+            job = self.engine.get(job_id)
+            if job is not None and not is_final(job.state):
+                reply.job_ids.append(job_id)
+                reply.versions.append(job.version)
+            elif self.backups.is_finished(job_id):
+                reply.finished.append(job_id)  # another pod ran it while we were frozen
+        return reply
+
+    async def check_after_freeze(self, job_ids: list[UUID]) -> None:
+        """We were frozen long enough to be declared dead. Ask every other pod which of our jobs
+        it owns now or knows are finished, and let go of those, before the engine starts any.
+        A pod that doesn't answer in time (or is too old to know the question) tells us
+        nothing."""
+        me = self.membership.me.member_id
+        peers = [
+            member_id
+            for member_id, (_, state) in self.membership.view().members.items()
+            if member_id != me and state is not MemberState.LEFT
+        ]
+        if not job_ids or not peers:
+            return
+        batch_size = self.settings.handoff_batch
+        chunks = [job_ids[i : i + batch_size] for i in range(0, len(job_ids), batch_size)]
+
+        async def ask(peer: str, chunk: list[UUID]) -> None:
+            try:
+                reply = await self.transport.request(
+                    peer, WhoOwns(chunk), self.settings.request_timeout
+                )
+            except TransportError as e:
+                log.debug("asking %s about jobs after a freeze failed: %s", peer, e)
+                return
+            if not isinstance(reply, WhoOwnsReply):
+                return
+            keep_ids = []
+            keep_versions = []
+            for job_id, version in zip(reply.job_ids, reply.versions, strict=True):
+                if self._other_owns(peer, job_id, version):
+                    keep_ids.append(job_id)
+                    keep_versions.append(version)
+            if keep_ids:
+                self.spawn(self._send_takeover(keep_ids, keep_versions, only=peer))
+            for job_id in reply.finished:
+                if self.engine.release(job_id) is not None:
+                    log.warning("job %s was finished by another pod; no longer owning it", job_id)
+                    self.replicator.forget([job_id], discard_copy=True)
+                    self.rereplicator.discard([job_id])
+
+        before = len(job_ids)
+        await asyncio.gather(*(ask(peer, chunk) for peer in peers for chunk in chunks))
+        lost = sum(1 for job_id in job_ids if self.engine.get(job_id) is None)
+        log.info("after the freeze: %d of %d job(s) were taken over by other pods", lost, before)
 
     async def on_handoff(self, sender: Sender, msg: Handoff) -> Ack:
         if self._retired(sender):

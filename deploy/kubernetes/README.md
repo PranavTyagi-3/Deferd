@@ -61,6 +61,9 @@ pods hold different secrets and cannot complete the handshake. Plan a window for
   the Deployment. The message names the account the pod used (usually `default`).
 - **`not allowed to list or watch pods (403)`** in the logs of a running pod: the Role lost `list`
   or `watch`. Pods already in the cluster keep working; new pods are not found until it is fixed.
+- **`not allowed to read nodes (403)`** (INFO, once): optional. Zones and node-readiness checks are
+  off until you grant `get` on nodes (the commented-out ClusterRole in `rbac.yaml`). Pods retry
+  every 10 minutes, so no restart is needed after granting it.
 - **`pod ... has no container port named 'deferd'`**: add the `deferd` port (7946) to the container.
 
 ## Dedicated-process variant

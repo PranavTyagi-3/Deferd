@@ -486,6 +486,40 @@ async def test_shutdown_waits_for_jobs_that_finish_within_grace(
     assert len(done) == 1
 
 
+async def test_changing_the_dict_after_schedule_does_not_change_the_job(
+    scheduler: Scheduler, fake_clock: FakeClock
+) -> None:
+    seen: list[Payload] = []
+
+    @scheduler.handler()
+    async def h(payload: Payload, ctx: JobContext) -> None:
+        seen.append(payload)
+
+    d: Payload = {"amount": 10}
+    await scheduler.schedule("h", d, delay=timedelta(seconds=5))
+    d["amount"] = 999
+    d["when"] = object()  # would fail validation had it been there at schedule()
+    await fake_clock.advance(seconds=5)
+    assert seen == [{"amount": 10}]
+
+
+async def test_a_handler_changing_its_payload_does_not_carry_into_the_retry(
+    scheduler: Scheduler, fake_clock: FakeClock
+) -> None:
+    seen: list[int] = []
+
+    @scheduler.handler(retry=Backoff(base=timedelta(seconds=1), jitter=0))
+    async def h(payload: Payload, ctx: JobContext) -> None:
+        payload["counter"] += 1
+        seen.append(payload["counter"])
+        if ctx.attempt == 1:
+            raise RuntimeError("fail once")
+
+    await scheduler.schedule("h", {"counter": 0})
+    await fake_clock.advance(seconds=5)
+    assert seen == [1, 1]
+
+
 async def test_oversized_payload_is_refused_with_a_clear_error(scheduler: Scheduler) -> None:
     @scheduler.handler()
     async def big(payload: Payload, ctx: JobContext) -> None: ...

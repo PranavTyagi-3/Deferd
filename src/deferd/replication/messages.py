@@ -111,6 +111,24 @@ class Handoff(Message):
     jobs: list[Job]
 
 
+@message("replication.who_owns")
+@dataclass(slots=True)
+class WhoOwns(Message):
+    """Sent by an owner that was frozen: do you own any of these jobs now?"""
+
+    job_ids: list[UUID]
+
+
+@message("replication.who_owns_reply")
+@dataclass(slots=True)
+class WhoOwnsReply(Message):
+    """The asked jobs the replier owns, with its versions, and those it knows are finished."""
+
+    job_ids: list[UUID] = field(default_factory=list)
+    versions: list[int] = field(default_factory=list)
+    finished: list[UUID] = field(default_factory=list)
+
+
 @message("replication.ack")
 @dataclass(slots=True)
 class Ack(Message):

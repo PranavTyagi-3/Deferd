@@ -9,8 +9,9 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 WORKDIR /build
 COPY pyproject.toml README.md ./
 COPY src ./src
-# uvicorn serves the app container (web.py) and the sink; httpx comes with lightkube.
-RUN pip install --no-cache-dir ".[kubernetes,redis]" "uvicorn==0.32.1" "httpx>=0.27" "py-spy==0.4.0"
+# uvicorn serves the app container (web.py) and the sink; httpx comes with lightkube; the load
+# generator uses aiohttp.
+RUN pip install --no-cache-dir ".[kubernetes,redis]" "uvicorn==0.32.1" "httpx>=0.27" "aiohttp>=3.9" "py-spy==0.4.0"
 
 WORKDIR /app
 COPY deploy/kind/e2eapp ./e2eapp
